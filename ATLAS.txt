@@ -1,0 +1,1655 @@
+// ATLAS is a multi-timeframe market structure indicator based on Auction Market Theory and hybrid volume-time profiling.
+// ATLAS is an independent quantitative framework designed to evolve toward adaptive market structure analysis and statistically validated predictive modeling.
+// Independently reconstructed, inspired by MarketWebs indicator: https://www.tradingview.com/script/Aor7lrBY-MarketWebs/, based on OHLCV as follows:
+// VAH (Value Area High): The upper boundary of the region containing a specified percentage of historical market activity, typically 70%.
+// POC (Point of Control): The price level with the highest concentration of combined volume and time-based activity.
+// VAL (Value Area Low): The lower boundary of the Value Area, representing the lower limit of historical price acceptance.
+// VPOCs (Virgin Points of Control) represent untested historical POCs that may act as price magnets, targets, or reversal zones.
+// Price above VAH suggests bullish momentum, below VAL suggests bearish momentum, and inside value suggests a balanced auction.
+// ATLAS extends these concepts through distribution morphology, equilibrium basins, auction-state transitions, dependency-aware confluence, event lifecycle tracking, adaptive historical coverage and structural data-integrity validation, without assuming fixed predictive probabilities.
+// ATLAS explicitly identifies cross-timeframe structural confluence zones and offers configurable primary and secondary profile horizons.
+// Geometric extension levels identify potential support and resistance beyond established Value Areas.
+// Developing and two-tone stacked profiles distinguish emerging price acceptance from accumulated historical market activity.
+// Use Value Area boundaries to identify potential breakouts, pullbacks, retests, mean-reversion setups, and auction rotations.
+//
+// ───────────────────── ATLAS DIAGNOSTIC TABLES ─────────────────────
+// Auction Dynamics (Upper Left): Tracks breakout acceptance/rejection, failed auctions, value-area rotations, equilibrium transitions, LVN crossings and volatility regimes.
+// Reference Span Overlap (Middle Left): Measures shared historical coverage between profile horizons to reduce double-counting of overlapping structural evidence.
+// Distribution Morphology (Lower Left): Quantifies market structure through HVNs, LVNs, equilibrium regions, entropy, skewness, volume-time disagreement, profile overlap and value migration.
+// Research Status (Upper Right): Summarizes daily, weekly, monthly, quarterly and yearly market positioning, POC migration, value-area compression, nearest VPOCs and directional alignment.
+// Event Ledger (Middle Right): Records historical auction events, tracks rotation lifecycles and verifies event-sequence consistency and individual rotation integrity.
+// Canonical Coverage & QC (Lower Right): Reports source-data coverage, observation counts, volume, timestamps, VAH/POC/VAL levels, structural quarantine, recovery and numerical integrity checks.
+//
+// ───────────────────── HOW TO USE & CUSTOMIZE ATLAS ─────────────────────
+//  1. Set the primary timeframe to Auto for automatic profile selection, or manually select Daily, Weekly, Monthly, Quarterly, or Yearly.
+//  2. Select a secondary timeframe to identify broader market structure, directional alignment, and overlapping support/resistance zones.
+//  3. Adjust the Value Area coverage, volume-time weighting, and profile resolution to customize the underlying activity distribution.
+//  4. Enable or disable historical profiles, developing profiles, stacked profiles, VPOCs, POC labels, and geometric extensions according to your trading style.
+//  5. Adjust the structural confluence threshold to control how closely levels from different timeframes must align to form a confluence zone.
+//  6. Customize colors, transparency, histogram width, and label spacing. Enable "Scale price chart only" in TradingView and leave sufficient space to the right of the latest candle.
+
+// Disclaimer: This indicator is for educational purposes only and is not financial advice. 
+//             Trading involves risk; use it at your own discretion and responsibility.
+//@version=6
+indicator("Adaptive Timeframe Liquidity & Auction Structure", shorttitle = "ATLAS", overlay=true, max_bars_back=100, max_boxes_count=100, max_lines_count=500, max_polylines_count=100, max_labels_count=100, behind_chart=true)
+
+// INPUT ORGANIZATION: shared settings first, then the six diagnostic tables.
+// Grouping only; original defaults, constraints, expressions and rendering are unchanged.
+
+// General - Horizons, profile and source
+string mode = input.string("Auto", "Primary horizon", options=["Auto","D","W","M","Q","Y"], group="General - Horizons, profile and source")
+string secondaryMode = input.string("Yearly", "Secondary horizon", options=["Off","Next higher","D","W","M","Q","Yearly"], group="General - Horizons, profile and source")
+string sourceTf = input.timeframe("15", "Canonical source interval", options=["1","5","15","30","60"], group="General - Horizons, profile and source")
+string historyPolicy = input.string("Adaptive", "Historical period policy", options=["Adaptive","Strict","IPO-aware","Available History"], group="General - Horizons, profile and source")
+int listingDate = input.time(0, "Known listing date (optional, user supplied)", group="General - Horizons, profile and source")
+int rows = input.int(64, "Maximum profile bins", minval=16, maxval=128, group="General - Horizons, profile and source")
+float requestedAlpha = input.float(0.5, "Volume weight", minval=0, maxval=1, step=0.05, group="General - Horizons, profile and source")
+string forexVolume = input.string("Time only", "Forex volume policy", options=["Time only","Feed volume proxy"], group="General - Horizons, profile and source")
+float coverage = input.float(70, "Value area mass (%)", minval=50, maxval=95, group="General - Horizons, profile and source") / 100
+int cap = input.int(60000, "Maximum source bars per period", minval=500, maxval=60000, group="General - Horizons, profile and source")
+float compressionRatio = input.float(0.65, "Compression ratio vs prior 8 periods", minval=0.1, maxval=1, step=0.05, group="General - Horizons, profile and source")
+
+// General - Chart display
+bool showFallback = input.bool(true, "Show developing available history when no reference exists", group="General - Chart display")
+bool coverageWarnings = input.bool(true, "Show historical coverage warnings", group="General - Chart display")
+bool showProfiles = input.bool(true, "Historical hybrid histograms", group="General - Chart display")
+bool showDeveloping = input.bool(true, "Developing profile (confirmed bars)", group="General - Chart display")
+bool secondaryHist = input.bool(true,"Secondary histograms",group="General - Chart display")
+bool showPOC = input.bool(true, "Dashed POC", group="General - Chart display")
+bool showPivots = input.bool(true, "Geometric extensions", group="General - Chart display")
+int pivotCount = input.int(3,"Extension levels per side",minval=1,maxval=3,group="General - Chart display")
+bool secondaryPivots = input.bool(false,"Secondary extensions",group="General - Chart display")
+bool showSignals = input.bool(false, "Event markers", group="General - Chart display")
+int historyCount = input.int(12, "Historical blocks per horizon", minval=1,maxval=30,group="General - Chart display")
+int primaryWidth = input.int(48,"Primary histogram width (%)",minval=10,maxval=100,group="General - Chart display")
+int contextWidth = input.int(35,"Secondary histogram width (%)",minval=10,maxval=100,group="General - Chart display")
+int primaryHistTrans = input.int(58,"Primary historical transparency",minval=0,maxval=100,group="General - Chart display")
+int contextHistTrans = input.int(77,"Secondary histogram transparency",minval=0,maxval=100,group="General - Chart display")
+int primaryFill = input.int(81,"Primary value fill transparency",minval=0,maxval=100,group="General - Chart display")
+int contextFill = input.int(90,"Secondary value fill transparency",minval=0,maxval=100,group="General - Chart display")
+
+// General - Stacked profile
+bool showStack = input.bool(true, "Right-side stacked profile", group="General - Stacked profile")
+bool showStackTitle = input.bool(false, "Stack title (may overlap diagnostics)", group="General - Stacked profile")
+int stackCount = input.int(12, "Completed periods in stack", minval=2,maxval=24,group="General - Stacked profile")
+int stackGap = input.int(36, "Gap before stack (bars)", minval=28,maxval=80,group="General - Stacked profile")
+int stackWidth = input.int(24, "Stack width (chart bars)", minval=6,maxval=40,group="General - Stacked profile")
+color stackColor = input.color(color.rgb(84,137,220),"Completed stack color",group="General - Stacked profile")
+color devColor = input.color(color.rgb(114,164,245),"Developing stack color",group="General - Stacked profile")
+int stackTrans = input.int(60,"Stack transparency",minval=0,maxval=100,group="General - Stacked profile")
+int devTrans = input.int(25,"Developing stack transparency",minval=0,maxval=100,group="General - Stacked profile")
+
+// General - Price labels and theme
+bool showRightLabels = input.bool(true, "Right-side labels", group="General - Price labels and theme")
+bool showPOCLabel = input.bool(false, "Label POC", group="General - Price labels and theme")
+bool showPivotLabels = input.bool(false, "Label geometric extensions", group="General - Price labels and theme")
+string labelMode = input.string("Full", "Label wording", options=["Full","Compact","Off"], group="General - Price labels and theme")
+string labelAlign = input.string("Auto", "Label placement", options=["Auto","Aligned","Staggered"], group="General - Price labels and theme")
+bool compactPlacement = input.bool(true,"Compact right label placement",group="General - Price labels and theme")
+bool referenceDates = input.bool(false, "VA / pivot source dates", group="General - Price labels and theme")
+bool labelPct = input.bool(true, "Percentage distance", group="General - Price labels and theme")
+string labelSize = input.string(size.small, "Label font size", options=[size.tiny,size.small,size.normal,size.large], group="General - Price labels and theme")
+int rightOffset = input.int(8, "Label offset (chart bars)", minval=2,maxval=30,group="General - Price labels and theme")
+string themeMode = input.string("Auto", "Theme", options=["Auto","Light","Dark","Custom"], group="General - Price labels and theme")
+color primaryColor = input.color(color.rgb(84,137,220), "Primary profile", group="General - Price labels and theme")
+color contextColor = input.color(color.rgb(135,140,150), "Secondary context", group="General - Price labels and theme")
+
+// General - VPOC display
+bool showMemory = input.bool(true, "Active VPOCs", group="General - VPOC display")
+bool allMemory = input.bool(true, "All active VPOCs (otherwise nearest each side)", group="General - VPOC display")
+bool touchedMemory = input.bool(true, "Faded retested VPOCs", group="General - VPOC display")
+bool labelDates = input.bool(true, "VPOC source dates", group="General - VPOC display")
+bool retestMarks = input.bool(true, "Retest arrow tags", group="General - VPOC display")
+bool retestDates = input.bool(false, "Retest date text", group="General - VPOC display")
+int retestTrans = input.int(35,"Retested line transparency",minval=0,maxval=100,group="General - VPOC display")
+color vpocColor = input.color(color.rgb(63,106,194), "VPOC", group="General - VPOC display")
+
+// General - Diagnostic layout
+string diagMode = input.string("Enabled tables", "Diagnostic layout", options=["Enabled tables","Auction only","Morphology only","Research status only","Ledger only","Coverage only","Confluence only","Off"], group="General - Diagnostic layout")
+
+f_diag(bool enabled,string selected) =>
+    diagMode=="Enabled tables"?enabled:diagMode==selected
+
+// 01 - Auction dynamics (Upper Left)
+bool dynamicsTable = f_diag(input.bool(false,"Auction dynamics diagnostics",group="01 - Auction dynamics (Upper Left)"),"Auction only")
+bool dynamicsOn = input.bool(true,"Enable auction dynamics",group="01 - Auction dynamics (Upper Left)")
+int acceptBars = input.int(3,"Consecutive outside closes for acceptance",minval=2,maxval=30,group="01 - Auction dynamics (Upper Left)")
+float breakoutBuffer = input.float(2.0,"Acceptance buffer (% value width)",minval=0,maxval=25,group="01 - Auction dynamics (Upper Left)")/100
+float expansionRatio = input.float(1.35,"Expansion vs prior 8 normalized widths",minval=1.01,maxval=5,group="01 - Auction dynamics (Upper Left)")
+
+// 02 - Reference span overlap (Middle Left)
+bool confluenceAudit = f_diag(input.bool(false,"Confluence span audit",group="02 - Reference span overlap (Middle Left)"),"Confluence only")
+string confluenceMode = input.string("Zones + labels", "Confluence display", options=["Zones + labels","Labels only","Off"], group="02 - Reference span overlap (Middle Left)")
+float confluencePct = input.float(0.5, "Maximum level separation (%)", minval=0.05,maxval=2,step=0.05,group="02 - Reference span overlap (Middle Left)")
+color confluenceColor = input.color(color.rgb(184,151,78), "Confluence zone", group="02 - Reference span overlap (Middle Left)")
+
+// 03 - Distribution morphology (Lower Left)
+bool morphTableInput = input.bool(false, "Morphology diagnostics", group="03 - Distribution morphology (Lower Left)")
+string morphMode = input.string("Minimal", "Morphology display mode", options=["Minimal","Structural","Research"], group="03 - Distribution morphology (Lower Left)")
+bool morphNodes = input.bool(false, "Show hybrid HVN / LVN levels", group="03 - Distribution morphology (Lower Left)")
+bool morphRegions = input.bool(false, "Show equilibrium basins", group="03 - Distribution morphology (Lower Left)")
+float minSep = input.float(4.0, "Minimum peak separation (% profile span)", minval=0.0,maxval=25.0,step=0.5,group="03 - Distribution morphology (Lower Left)")/100
+float minBasin = input.float(5.0, "Minimum basin activity (%)", minval=0.0,maxval=30.0,step=1.0,group="03 - Distribution morphology (Lower Left)")/100
+int minVotes = input.int(2,"Minimum resolution votes (of 3)",minval=1,maxval=3,group="03 - Distribution morphology (Lower Left)")
+float nodeFloor = input.float(0.25, "Peak minimum fraction of maximum", minval=0.05, maxval=0.95, step=0.05, group="03 - Distribution morphology (Lower Left)")
+float nodeProm = input.float(0.10, "Minimum peak-valley contrast", minval=0.01, maxval=0.5, step=0.01, group="03 - Distribution morphology (Lower Left)")
+color hvnColor = input.color(color.rgb(47,160,135), "High activity node", group="03 - Distribution morphology (Lower Left)")
+color lvnColor = input.color(color.rgb(191,151,68), "Low activity node", group="03 - Distribution morphology (Lower Left)")
+
+// 04 - Research status (Upper Right)
+bool showTable = f_diag(input.bool(false, "Research status table", group="04 - Research status (Upper Right)"),"Research status only")
+int memoryCap = input.int(80, "Maximum active VPOCs per horizon", minval=5, maxval=200, group="04 - Research status (Upper Right)")
+
+// 05 - Event ledger (Middle Right)
+bool ledgerOn = f_diag(input.bool(false,"Auction event ledger",group="05 - Event ledger (Middle Right)"),"Ledger only")
+int ledgerLimit = input.int(1000,"Retained events",minval=100,maxval=5000,group="05 - Event ledger (Middle Right)")
+
+// 06 - Canonical coverage and QC (Lower Right)
+bool showAudit = f_diag(input.bool(false, "Canonical coverage audit", group="06 - Canonical coverage and QC (Lower Right)"),"Coverage only")
+bool faultTest = input.bool(false,"TEST ONLY: inject invalid source observation",group="06 - Canonical coverage and QC (Lower Right)")
+int faultStamp = input.time(0,"Test observation timestamp",group="06 - Canonical coverage and QC (Lower Right)")
+int rollStamp = input.time(0,"Optional known futures roll timestamp (quarantine)",group="06 - Canonical coverage and QC (Lower Right)")
+
+
+float alpha = syminfo.type=="forex" and forexVolume=="Time only" ? 0.0 : requestedAlpha
+// A declared roll is a conservative invalidation, not automatic contract-roll detection.
+f_invalidSource(float lo,float hi,float cl,float vol,int a,int b,int key,int count,int limit,float weight) =>
+    count>=limit or na(lo) or na(hi) or hi<lo or na(cl) or cl<lo or cl>hi or (weight>0 and (na(vol) or vol<0)) or na(a) or na(b) or b<=a or na(key)
+f_sourceTests() =>
+    int n = 0
+    n += not f_invalidSource(10,12,11,100,0,900,0,0,5,0.5)?1:0
+    n += f_invalidSource(12,10,11,100,0,900,0,0,5,0.5)?1:0
+    n += f_invalidSource(10,12,13,100,0,900,0,0,5,0.5)?1:0
+    n += f_invalidSource(10,12,11,-1,0,900,0,0,5,0.5)?1:0
+    n += not f_invalidSource(10,12,11,na,0,900,0,0,5,0.0)?1:0
+    n += f_invalidSource(10,12,11,100,0,0,0,0,5,0.5)?1:0
+    n += f_invalidSource(10,12,11,100,0,900,na,0,5,0.5)?1:0
+    n += f_invalidSource(10,12,11,100,0,900,0,5,5,0.5)?1:0
+    n += not f_invalidSource(11,11,11,0,0,900,0,0,5,0.5)?1:0
+    n
+
+// Presentation defaults: one primary horizon, one quiet contextual horizon.
+string autoFocus = timeframe.in_seconds() <= 900 ? "D" : timeframe.in_seconds() < 86400 ? "W" : timeframe.in_seconds() < 604800 ? "M" : "Y"
+string focus = mode == "Auto" ? autoFocus : mode
+string secondary = secondaryMode == "Next higher" ? (focus == "D" ? "W" : focus == "W" ? "M" : focus == "M" ? "Q" : focus == "Q" ? "Y" : "Off") : secondaryMode == "Yearly" ? "Y" : secondaryMode
+bool showD = focus == "D" or secondary == "D"
+bool showW = focus == "W" or secondary == "W"
+bool showM = focus == "M" or secondary == "M"
+bool showQ = focus == "Q" or secondary == "Q"
+bool showY = focus == "Y" or secondary == "Y"
+bool showConfluence = confluenceMode != "Off"
+bool darkTheme = themeMode == "Dark" or (themeMode == "Auto" and color.r(chart.bg_color)+color.g(chart.bg_color)+color.b(chart.bg_color)<384)
+
+// Fixed source for every horizon. Equal-timeframe requests are allowed.
+int chartSeconds = timeframe.in_seconds()
+int sourceSeconds = timeframe.in_seconds(sourceTf)
+bool standardChart = chart.is_standard and (timeframe.isminutes or timeframe.isdaily or timeframe.isweekly or timeframe.ismonthly)
+bool supported = standardChart and chartSeconds >= sourceSeconds and (not timeframe.isminutes or chartSeconds % sourceSeconds == 0)
+// Same ticker context (session and adjustments) is required across comparison charts.
+[srcL, srcH, srcV, srcC, srcT, srcE, keyD, keyW, keyM, keyQ, keyY] = request.security_lower_tf(syminfo.tickerid, sourceTf, [low, high, volume, close, time, time_close, time("1D"), time("1W"), time("1M"), time("3M"), time("12M")], ignore_invalid_timeframe=true, calc_bars_count=100000)
+bool dailyEligible = supported
+// Detect duplicate, reversed or out-of-container source intervals; never silently ingest them.
+var int lastSourceEnd = na
+var int firstSource = na
+var int lastAccepted = na
+var int sourceCount = 0
+var int emptyBatches = 0
+var int invalidBatches = 0
+var int sourceGaps = 0
+var int injectedCount = 0
+var int malformedCount = 0
+bool batchValid = supported and array.size(srcT)>0
+if barstate.isconfirmed and supported
+    if batchValid
+        int previousEnd = lastSourceEnd
+        for i=0 to array.size(srcT)-1
+            int a = array.get(srcT,i)
+            int b = array.get(srcE,i)
+            if na(a) or na(b) or b<=a or a<time or b>time_close or (not na(previousEnd) and a<previousEnd) or na(array.get(keyD,i)) or na(array.get(keyW,i)) or na(array.get(keyM,i)) or na(array.get(keyQ,i)) or na(array.get(keyY,i))
+                batchValid := false
+            previousEnd := b
+        if batchValid
+            firstSource := na(firstSource)?array.get(srcT,0):firstSource
+            int gapEnd = lastSourceEnd
+            for i=0 to array.size(srcT)-1
+                int a = array.get(srcT,i)
+                int b = array.get(srcE,i)
+                if not na(gapEnd) and a>gapEnd
+                    sourceGaps += 1
+                gapEnd := b
+                if faultTest and faultStamp>0 and a<=faultStamp and faultStamp<b
+                    injectedCount += 1
+                if f_invalidSource(array.get(srcL,i),array.get(srcH,i),array.get(srcC,i),array.get(srcV,i),a,b,array.get(keyD,i),0,cap,alpha) or na(array.get(keyW,i)) or na(array.get(keyM,i)) or na(array.get(keyQ,i)) or na(array.get(keyY,i))
+                    malformedCount += 1
+            lastSourceEnd := array.get(srcE,array.size(srcE)-1)
+            lastAccepted := lastSourceEnd
+            sourceCount += array.size(srcT)
+        else
+            invalidBatches += 1
+    else if not na(firstSource)
+        emptyBatches += 1
+
+// Morphology is descriptive, not a forecast. Nodes are hybrid activity nodes.
+bool morphTable = f_diag(morphTableInput or morphMode=="Research","Morphology only")
+
+// Dynamics uses confirmed canonical closes, not chart-bar OHLC.
+color diagBg = darkTheme ? color.rgb(23,27,38) : color.rgb(250,250,250)
+color diagFg = darkTheme ? color.rgb(230,235,245) : color.rgb(25,30,40)
+var table ledgerPanel = table.new(position.middle_right,2,13,bgcolor=diagBg,frame_color=color.gray,frame_width=1)
+var array<string> ledgerRows = array.new_string()
+var array<int> rotationTotals = array.from(0,0,0,0,0) // started, complete, failed, censored, live active
+var array<int> quarantineQC = array.from(0,0,0) // primary quarantines, recovery, postcondition violations
+var array<int> rotationIdentity = array.from(0,0) // active start sequence, identity violations
+var array<int> ledgerMeta = array.from(0,0,0,0) // count, fingerprint, censored rotations, interrupted excursions
+f_record(int stamp,int kind,int detail,string description) =>
+    int outcomeIndex = kind==4?0:kind==5?1:kind==6?2:kind==20?3:-1
+    if outcomeIndex>=0
+        array.set(rotationTotals,outcomeIndex,array.get(rotationTotals,outcomeIndex)+1)
+    int seq = array.get(ledgerMeta,0)+1
+    int parent = 0
+    if kind==4
+        if array.get(rotationIdentity,0)!=0
+            array.set(rotationIdentity,1,array.get(rotationIdentity,1)+1)
+        array.set(rotationIdentity,0,seq)
+        parent := seq
+    else if kind==5 or kind==6 or kind==20
+        parent := array.get(rotationIdentity,0)
+        if parent==0
+            array.set(rotationIdentity,1,array.get(rotationIdentity,1)+1)
+        array.set(rotationIdentity,0,0)
+    int hash = (array.get(ledgerMeta,1)*131 + int(stamp/1000)%2147483647 + kind*1009 + detail*17 + seq)%2147483647
+    array.set(ledgerMeta,0,seq)
+    array.set(ledgerMeta,1,hash)
+    array.push(ledgerRows,str.tostring(seq)+" | "+str.format_time(stamp,"yyyy-MM-dd HH:mm",syminfo.timezone)+" | "+description+" ["+str.tostring(detail)+"]"+(parent>0?" R#"+str.tostring(parent):""))
+    if array.size(ledgerRows)>ledgerLimit
+        array.shift(ledgerRows)
+    seq
+var table dynPanel = table.new(position.top_left,2,13,bgcolor=diagBg,frame_color=color.gray,frame_width=1)
+var table morphPanel = table.new(position.bottom_left,2,24,bgcolor=diagBg,frame_color=color.gray,frame_width=1)
+
+type Profile
+    array<float> mass
+    float base
+    float step
+    float top
+    float disagreement = na
+
+f_profile(array<float> lows, array<float> highs, array<float> vols, array<float> secs) =>
+    float tick = syminfo.mintick
+    int loTick = int(math.round(array.min(lows) / tick))
+    int hiTick = int(math.round(array.max(highs) / tick))
+    int stride = math.max(1, int(math.ceil((hiTick - loTick + 1.0) / rows)))
+    int n = int(math.floor((hiTick - loTick) / stride)) + 1
+    array<float> dv = array.new_float(n + 1, 0.0)
+    array<float> dt = array.new_float(n + 1, 0.0)
+    float totalV = array.sum(vols)
+    float totalT = array.sum(secs)
+    bool valid = totalT > 0 and (alpha == 0 or totalV > 0)
+    for i = 0 to array.size(lows) - 1
+        int a = math.max(0, math.min(n - 1, int(math.floor((math.round(array.get(lows,i)/tick)-loTick)/stride))))
+        int b = math.max(a, math.min(n - 1, int(math.floor((math.round(array.get(highs,i)/tick)-loTick)/stride))))
+        float v = array.get(vols,i) / (b-a+1)
+        float t = array.get(secs,i) / (b-a+1)
+        array.set(dv,a,array.get(dv,a)+v)
+        array.set(dv,b+1,array.get(dv,b+1)-v)
+        array.set(dt,a,array.get(dt,a)+t)
+        array.set(dt,b+1,array.get(dt,b+1)-t)
+    array<float> mass = array.new_float(n, 0.0)
+    float av = 0.0
+    float at = 0.0
+    float best = -1.0
+    int peak = 0
+    float disagreement = 0.0
+    for i = 0 to n-1
+        av += array.get(dv,i)
+        at += array.get(dt,i)
+        float m = alpha * (totalV > 0 ? math.max(0,av)/totalV : 0) + (1-alpha) * (totalT > 0 ? math.max(0,at)/totalT : 0)
+        if totalV > 0 and totalT > 0
+            disagreement += 0.5 * math.abs(math.max(0,av)/totalV - math.max(0,at)/totalT)
+        array.set(mass,i,m)
+        if m > best
+            best := m
+            peak := i
+    int left = peak
+    int right = peak
+    float accum = array.get(mass,peak)
+    float target = coverage * array.sum(mass)
+    while accum < target and (left > 0 or right < n-1)
+        float lm = left > 0 ? array.get(mass,left-1) : -1.0
+        float rm = right < n-1 ? array.get(mass,right+1) : -1.0
+        if lm >= rm
+            left -= 1
+            accum += lm
+        else
+            right += 1
+            accum += rm
+    float val = (loTick + left*stride)*tick
+    float vah = math.min(hiTick, loTick+(right+1)*stride-1)*tick
+    float poc = math.min(hiTick, loTick+peak*stride+int(math.floor((stride-1)/2.0)))*tick
+    Profile result = Profile.new(mass, (loTick-0.5)*tick, stride*tick, (hiTick+0.5)*tick, alpha>0 and totalV>0 and totalT>0 ? math.min(1.0,disagreement) : na)
+    [valid ? vah : na, valid ? poc : na, valid ? val : na, result]
+
+// A filled step polygon is the actual profile, not a decorative approximation.
+// Time coordinates for calendar blocks; index coordinates for right-side stack.
+f_point(int x, float y, bool byTime) =>
+    byTime ? chart.point.from_time(x,y) : chart.point.from_index(x,y)
+
+f_hist(Profile p, int anchor, int width, bool rightAligned, bool byTime, color c, int trans, float scale) =>
+    polyline result = na
+    if not na(p) and width > 0 and scale > 0
+        array<chart.point> pts = array.new<chart.point>()
+        array.push(pts,f_point(anchor,p.base,byTime))
+        for i=0 to array.size(p.mass)-1
+            float bottom = p.base+i*p.step
+            float top = math.min(p.top,bottom+p.step)
+            int w = int(math.round(width*array.get(p.mass,i)/scale))
+            int x = anchor + (rightAligned ? -w : w)
+            array.push(pts,f_point(x,bottom,byTime))
+            array.push(pts,f_point(x,top,byTime))
+        array.push(pts,f_point(anchor,p.top,byTime))
+        result := polyline.new(pts,curved=false,closed=true,xloc=byTime?xloc.bar_time:xloc.bar_index,line_color=color.new(c,100),fill_color=color.new(c,trans))
+    result
+
+// Common grid; completed profiles each contribute one unit of mass.
+// Developing contribution is weighted by elapsed calendar fraction (display only).
+f_rebin(Profile p, array<float> out, float bottom, float step, float weight) =>
+    int n = array.size(out)
+    for i=0 to array.size(p.mass)-1
+        float a = p.base+i*p.step
+        float b = math.min(p.top,a+p.step)
+        if b>a
+            int first = math.max(0,math.min(n-1,int(math.floor((a-bottom)/step))))
+            int last = math.max(first,math.min(n-1,int(math.floor((b-bottom)/step))))
+            for j=first to last
+                float overlap = math.max(0.0,math.min(b,bottom+(j+1)*step)-math.max(a,bottom+j*step))
+                array.set(out,j,array.get(out,j)+weight*array.get(p.mass,i)*overlap/(b-a))
+    out
+
+f_stack(array<Profile> profiles, Profile dev, float fraction) =>
+    float bottom = na
+    float top = na
+    for p in profiles
+        bottom := na(bottom) ? p.base : math.min(bottom,p.base)
+        top := na(top) ? p.top : math.max(top,p.top)
+    if not na(dev)
+        bottom := math.min(bottom,dev.base)
+        top := math.max(top,dev.top)
+    float step = math.max(syminfo.mintick,(top-bottom)/rows)
+    int n = math.max(1,int(math.ceil((top-bottom)/step)))
+    array<float> total = array.new_float(n,0.0)
+    array<float> current = array.new_float(n,0.0)
+    for p in profiles
+        f_rebin(p,total,bottom,step,1.0)
+    if not na(dev)
+        f_rebin(dev,current,bottom,step,fraction)
+    for i=0 to n-1
+        array.set(total,i,array.get(total,i)+array.get(current,i))
+    [Profile.new(total,bottom,step,top),Profile.new(current,bottom,step,top)]
+
+var array<label> currentPriceTags = array.new_label()
+if barstate.islast
+    array.clear(currentPriceTags)
+
+f_tag(array<label> tags, int x, float y, string name, color c) =>
+    if showRightLabels and labelMode != "Off" and not na(y)
+        float pct = close != 0 ? 100*(y-close)/math.abs(close) : na
+        string suffix = not labelPct or na(pct) ? "" : "  " + (pct>=0?"+":"") + str.tostring(pct,"#.##")+"%"
+        label tag = label.new(compactPlacement?bar_index+2:x,y,(compactPlacement?str.replace_all(str.replace_all(str.replace_all(str.replace_all(str.replace_all(name,"Value Area High","VAH"),"Value Area Low","VAL"),"Point of Control","POC"),"(Partial)","(P)"),"Yearly","Y"):name)+" @ "+str.tostring(y,format.mintick)+suffix,xloc=xloc.bar_index,style=label.style_label_left,color=c,textcolor=color.white,size=labelSize,text_font_family=font.family_monospace,tooltip=name+" @ "+str.tostring(y,format.mintick)+suffix)
+        array.push(tags,tag)
+        array.push(currentPriceTags,tag)
+
+// Overlap coefficient for piecewise uniform densities, including truncated final bins.
+f_overlap(Profile a, Profile b) =>
+    float result = 0.0
+    int i = 0
+    int j = 0
+    while i < array.size(a.mass) and j < array.size(b.mass)
+        float al = a.base+i*a.step
+        float ar = math.min(a.top,al+a.step)
+        float bl = b.base+j*b.step
+        float br = math.min(b.top,bl+b.step)
+        if ar>al and br>bl
+            float span = math.max(0.0,math.min(ar,br)-math.max(al,bl))
+            result += span*math.min(array.get(a.mass,i)/(ar-al),array.get(b.mass,j)/(br-bl))
+        if ar<=br
+            i += 1
+        if br<=ar
+            j += 1
+    math.max(0.0,math.min(1.0,result))
+
+f_center(Profile p,int i) =>
+    float a = p.base+i*p.step
+    (a+math.min(p.top,a+p.step))/2.0
+
+f_moments(Profile p) =>
+    int n = array.size(p.mass)
+    float total = array.sum(p.mass)
+    float entropy = 0.0
+    float mean = 0.0
+    float variance = 0.0
+    float third = 0.0
+    for i=0 to n-1
+        float w = array.get(p.mass,i)/total
+        if w>0
+            entropy -= w*math.log(w)
+        mean += w*f_center(p,i)
+    for i=0 to n-1
+        float d = f_center(p,i)-mean
+        float w = array.get(p.mass,i)/total
+        variance += w*d*d
+        third += w*d*d*d
+    [n>1?entropy/math.log(n):na, variance>0?third/math.pow(variance,1.5):na, mean]
+
+// Density, not bin mass: the truncated last bin has its actual width.
+f_density(Profile p) =>
+    int n = array.size(p.mass)
+    array<float> d = array.new_float(n,0.0)
+    for i=0 to n-1
+        float a = p.base+i*p.step
+        float w = math.min(p.top,a+p.step)-a
+        array.set(d,i,w>0?array.get(p.mass,i)/w:0.0)
+    array<float> sm = array.new_float(n,0.0)
+    for i=0 to n-1
+        float v = 2*array.get(d,i)
+        float den = 2.0
+        if i>0
+            v += array.get(d,i-1)
+            den += 1
+        if i<n-1
+            v += array.get(d,i+1)
+            den += 1
+        array.set(sm,i,v/den)
+    sm
+
+f_trough(array<float> sm,int a,int b) =>
+    int k = a
+    for i=a to b
+        if array.get(sm,i)<array.get(sm,k)
+            k := i
+    k
+
+// Strongest-first suppression enforces separation AND contrast against every retained peak.
+f_candidates(Profile p,array<float> sm,float sep) =>
+    int n = array.size(sm)
+    float maximum = array.max(sm)
+    array<int> raw = array.new_int()
+    int k = 0
+    while k<n
+        int e = k
+        float v = array.get(sm,k)
+        while e+1<n and math.abs(array.get(sm,e+1)-v)<=maximum*1e-9
+            e += 1
+        bool l = k==0 or v>array.get(sm,k-1)+maximum*1e-9
+        bool r = e==n-1 or v>array.get(sm,e+1)+maximum*1e-9
+        if l and r and v>=nodeFloor*maximum and (k>0 or e<n-1) and maximum>0
+            array.push(raw,int(math.floor((k+e)/2.0)))
+        k := e+1
+    array<int> keep = array.new_int()
+    array<int> orderByHeight = array.sort_indices(sm,order.descending)
+    for i in orderByHeight
+        if array.includes(raw,i)
+            bool good = true
+            for j in keep
+                int t = f_trough(sm,math.min(i,j),math.max(i,j))
+                if math.abs(f_center(p,i)-f_center(p,j))<sep or math.min(array.get(sm,i),array.get(sm,j))-array.get(sm,t)<nodeProm*maximum
+                    good := false
+            if good
+                array.push(keep,i)
+    array.sort(keep,order.ascending)
+    keep
+
+// Coarsen the SAME completed histogram; never invent sub-bin source resolution.
+f_coarse(Profile p,int factor) =>
+    int n = int(math.ceil(array.size(p.mass)*1.0/factor))
+    array<float> mass = array.new_float(n,0.0)
+    for i=0 to array.size(p.mass)-1
+        int j = int(math.floor(i*1.0/factor))
+        array.set(mass,j,array.get(mass,j)+array.get(p.mass,i))
+    Profile.new(mass,p.base,p.step*factor,p.top)
+
+// One-to-one nearest matching: one coarse peak cannot endorse several fine peaks.
+f_vote(Profile fine,array<int> candidates,Profile coarse,array<int> cp,array<int> votes) =>
+    array<bool> used = array.new_bool(array.size(candidates),false)
+    for j in cp
+        int best = -1
+        float dist = coarse.step*0.75
+        if array.size(candidates)>0
+            for k=0 to array.size(candidates)-1
+                float d = math.abs(f_center(fine,array.get(candidates,k))-f_center(coarse,j))
+                if not array.get(used,k) and d<=dist
+                    best := k
+                    dist := d
+        if best>=0
+            array.set(used,best,true)
+            array.set(votes,best,array.get(votes,best)+1)
+    votes
+
+f_separators(array<float> sm,array<int> peaks) =>
+    array<int> out = array.new_int()
+    if array.size(peaks)>1
+        for i=1 to array.size(peaks)-1
+            array.push(out,f_trough(sm,array.get(peaks,i-1),array.get(peaks,i)))
+    out
+
+// Partition at the right EDGE of each valley bin. Mass and geometry agree.
+f_basinMass(Profile p,array<int> valleys,int k) =>
+    int a = k==0?0:array.get(valleys,k-1)+1
+    int b = k==array.size(valleys)?array.size(p.mass)-1:array.get(valleys,k)
+    float mass = 0.0
+    for i=a to b
+        mass += array.get(p.mass,i)
+    mass/array.sum(p.mass)
+
+f_persistent(Profile p) =>
+    array<float> sm = f_density(p)
+    float sep = math.max(2*p.step,(p.top-p.base)*minSep)
+    array<int> raw = f_candidates(p,sm,sep)
+    array<int> votes = array.new_int(array.size(raw),1)
+    int scales = 1
+    for factor in array.from(2,4)
+        Profile coarse = f_coarse(p,factor)
+        if array.size(coarse.mass)>=3
+            scales += 1
+            array<float> cs = f_density(coarse)
+            array<int> cp = f_candidates(coarse,cs,sep)
+            f_vote(p,raw,coarse,cp,votes)
+    array<int> peaks = array.new_int()
+    for k=0 to (array.size(raw)==0?na:array.size(raw)-1)
+        if array.get(votes,k)>=minVotes
+            array.push(peaks,array.get(raw,k))
+    array<int> valleys = f_separators(sm,peaks)
+    // Remove the smallest unsupported basin, recompute boundaries, repeat.
+    bool prune = true
+    while prune and array.size(peaks)>0
+        int weakest = -1
+        float smallest = minBasin
+        for k=0 to array.size(peaks)-1
+            float m = f_basinMass(p,valleys,k)
+            if m<smallest
+                weakest := k
+                smallest := m
+        if weakest>=0
+            array.remove(peaks,weakest)
+            valleys := f_separators(sm,peaks)
+        else
+            prune := false
+    array<float> scores = array.new_float()
+    array<float> basinMasses = array.new_float()
+    array<int> keptVotes = array.new_int()
+    for k=0 to (array.size(peaks)==0?na:array.size(peaks)-1)
+        int i = array.get(peaks,k)
+        int v = array.get(votes,array.indexof(raw,i))
+        float m = f_basinMass(p,valleys,k)
+        // Bounded descriptive index, not a probability.
+        float score = (v/3.0+array.get(sm,i)/array.max(sm)+m)/3.0
+        array.push(scores,score)
+        array.push(basinMasses,m)
+        array.push(keptVotes,v)
+    [peaks,valleys,scores,basinMasses,keptVotes,array.size(raw),scales]
+
+// Minimal selects nearest of each type on each side; other modes rank by significance.
+f_select(Profile p,array<int> nodes,array<float> scores,int limit,bool nearest) =>
+    array<int> selected = array.new_int()
+    if nearest
+        for side in array.from(-1,1)
+            int best = -1
+            float distance = na
+            for k=0 to (array.size(nodes)==0?na:array.size(nodes)-1)
+                float d = f_center(p,array.get(nodes,k))-close
+                if (side==1?d>=0:d<0) and (na(distance) or math.abs(d)<distance)
+                    best := k
+                    distance := math.abs(d)
+            if best>=0
+                array.push(selected,best)
+    else if array.size(nodes)>0
+        array<int> ranked = array.sort_indices(scores,order.descending)
+        for k=0 to math.min(limit,array.size(ranked))-1
+            array.push(selected,array.get(ranked,k))
+    selected
+
+f_metric(int r,string key,string value) =>
+    table.cell(morphPanel,0,r,key,text_color=diagFg,text_size=size.small,bgcolor=diagBg)
+    table.cell(morphPanel,1,r,value,text_color=diagFg,text_size=size.small,bgcolor=diagBg)
+
+// States: 0 inside, +/-1 exploring, +/-2 accepted. Counts scoped to reference.
+type Auction
+    int state = 0
+    int streak = 0
+    int accepts = 0
+    int rejects = 0
+    int invalidations = 0
+    int rotations = 0
+    int rotationFails = 0
+    int rotationSide = 0
+    int basin = -1
+    int basinChanges = 0
+    int lvnCrosses = 0
+    int lvnGapCrosses = 0
+    int rotationStart = na
+    int samples = 0
+    float lastClose = na
+    int lastEnd = na
+    string event = "None"
+    array<float> separators = na
+    array<float> valleyPrices = na
+    float bottom = na
+    float top = na
+
+f_auction(Profile p) =>
+    Auction a = Auction.new()
+    a.separators := array.new_float()
+    a.valleyPrices := array.new_float()
+    if not na(p)
+        [pk,vl,sc,bm,vt,raw,scales] = f_persistent(p)
+        if array.size(pk)>0
+            a.bottom := p.base
+            a.top := p.top
+            for k in vl
+                array.push(a.separators,math.min(p.top,p.base+(k+1)*p.step))
+                array.push(a.valleyPrices,f_center(p,k))
+    a
+
+f_interrupt(Auction a,int reason) =>
+    if not na(a) and a.samples>0
+        if a.rotationSide!=0
+            array.set(ledgerMeta,2,array.get(ledgerMeta,2)+1)
+            f_record(a.lastEnd,20,reason,"Rotation censored; elapsed min "+str.tostring((a.lastEnd-a.rotationStart)/60000.0,"#.##"))
+        if a.state!=0
+            array.set(ledgerMeta,3,array.get(ledgerMeta,3)+1)
+            f_record(a.lastEnd,21,reason,"Excursion interrupted")
+        f_record(a.lastEnd,22,reason,"Reference closed (last observed cutoff)")
+    0
+
+f_basinAt(Auction a,float p) =>
+    int b = -1
+    if not na(a.bottom) and p>=a.bottom and p<=a.top
+        b := 0
+        for x in a.separators
+            if p>=x
+                b += 1
+    b
+
+f_advance(Auction a,float p,float h,float l,int startpoint,int endpoint) =>
+    int side = p>h?1:p<l?-1:0
+    int old = a.state
+    int oldSide = old>0?1:old<0?-1:0
+    float buffer = (h-l)*breakoutBuffer
+    bool deep = side==1?p>h+buffer:side==-1?p<l-buffer:false
+    if a.samples==0
+        f_record(endpoint,10,side,"Reference first close")
+    if a.samples>0 and oldSide!=0 and side!=oldSide
+        if math.abs(old)==2
+            a.invalidations += 1
+            f_record(endpoint,3,oldSide,"Acceptance invalidated")
+            a.event := "Accepted excursion invalidated"
+        else
+            a.rejects += 1
+            f_record(endpoint,2,oldSide,"Exploration rejected")
+            a.event := "Exploration rejected"
+        if side==0
+            a.rotationSide := -oldSide
+            a.rotationStart := endpoint
+            f_record(endpoint,4,a.rotationSide,"Rotation started")
+        else
+            a.rotationSide := 0
+    // A rotation starts only on observed reentry, never a gap across the area.
+    if a.rotationSide!=0 and side!=0
+        if side==a.rotationSide
+            a.rotations += 1
+            f_record(endpoint,5,side,"Rotation completed; elapsed min "+str.tostring((endpoint-a.rotationStart)/60000.0,"#.##"))
+            a.event := "Rotation completed"
+        else
+            a.rotationFails += 1
+            f_record(endpoint,6,side,"Rotation failed; elapsed min "+str.tostring((endpoint-a.rotationStart)/60000.0,"#.##"))
+            a.event := "Rotation failed"
+        a.rotationSide := 0
+    if side==0
+        a.state := 0
+        a.streak := 0
+    else if side==oldSide and math.abs(old)==2
+        a.state := old
+    else
+        a.streak := deep?(side==oldSide?a.streak+1:1):0
+        a.state := side
+        if a.streak>=acceptBars
+            a.state := 2*side
+            a.accepts += 1
+            f_record(endpoint,1,side,"Accepted excursion")
+            a.event := side==1?"Accepted above":"Accepted below"
+    if side!=oldSide and side!=0
+        f_record(endpoint,11,side,"Exploration started")
+    int b = f_basinAt(a,p)
+    if a.samples>0 and a.basin>=0 and b>=0 and b!=a.basin
+        a.basinChanges += 1
+        f_record(endpoint,7,(a.basin+1)*100+b+1,"Basin transition")
+    if a.samples>0 and b!=a.basin and (b<0 or a.basin<0)
+        f_record(endpoint,12,b+1,"Profile range transition")
+    if a.samples>0
+        for x in a.valleyPrices
+            if (a.lastClose<x and p>=x) or (a.lastClose>=x and p<x)
+                a.lvnCrosses += 1
+                bool gap = startpoint>a.lastEnd
+                if gap
+                    a.lvnGapCrosses += 1
+                f_record(endpoint,gap?9:8,int(math.round(x/syminfo.mintick)),gap?"LVN crossing across time gap (tick index)":"LVN close crossing (tick index)")
+    a.basin := b
+    a.lastClose := p
+    a.lastEnd := endpoint
+    a.samples += 1
+    a.samples
+
+f_dynCell(int r,string k,string v) =>
+    table.cell(dynPanel,0,r+1,k,text_color=diagFg,bgcolor=diagBg,text_size=size.small,text_halign=text.align_left)
+    table.cell(dynPanel,1,r+1,v,text_color=diagFg,bgcolor=diagBg,text_size=size.small,text_halign=text.align_right)
+
+f_engine(array<int> keys, bool enabled, bool visible, bool primary, string tf, string titleText) =>
+    color c = primary ? (themeMode == "Custom" ? primaryColor : darkTheme ? color.rgb(90,145,230) : color.rgb(80,146,231)) : (themeMode == "Custom" ? contextColor : color.rgb(130,130,130))
+    int histWidth = primary ? primaryWidth : contextWidth
+    int histTrans = primary ? primaryHistTrans : contextHistTrans
+    int areaTrans = primary ? primaryFill : contextFill
+    bool drawHist = showProfiles and (primary or secondaryHist)
+    string highName = labelMode == "Full" ? " Value Area High" : " VAH"
+    string lowName = labelMode == "Full" ? " Value Area Low" : " VAL"
+    string pocName = labelMode == "Full" ? " Point of Control" : " POC"
+    var Profile ref = na
+    var Auction auction = na
+    var float profileOverlap = na
+    var float centroidMigration = na
+    var float priorCentroid = na
+    var float widthRatio = na
+    var Profile developing = na
+    var Profile combined = na
+    var Profile stackDev = na
+    var int refOrigin = na
+    var int refCount = 0
+    var int refFirst = na
+    var int refLast = na
+    var float refVolume = na
+    var float refSeconds = na
+    var int periodFirst = na
+    var int periodLast = na
+    var int confirmedEnd = na
+    var int refStart = na
+    var array<Profile> archive = array.new<Profile>()
+    var array<box> pastBoxes = array.new_box()
+    var array<line> pastPOCs = array.new_line()
+    var array<polyline> pastHist = array.new<polyline>()
+    var array<int> origins = array.new_int()
+    var array<int> sourceOrigins = array.new_int()
+    var array<line> touched = array.new_line()
+    var array<label> touchTags = array.new_label()
+    var array<line> liveLines = array.new_line()
+    var array<box> morphBoxes = array.new_box()
+    var array<label> tags = array.new_label()
+    var box liveBox = na
+    var box devBox = na
+    var polyline liveHist = na
+    var polyline devHist = na
+    var polyline stackHist = na
+    var polyline stackDevHist = na
+    var box extensionBox = na
+    var float devH = na
+    var float devL = na
+    var int lastKey = na
+    var array<float> ls = array.new_float()
+    var array<float> hs = array.new_float()
+    var array<float> vs = array.new_float()
+    var array<float> ts = array.new_float()
+    var array<float> active = array.new_float()
+    var array<float> widths = array.new_float()
+    var bool started = false
+    var bool initialPeriod = true
+    var bool initialPartial = false
+    var bool initialAllowed = false
+    var bool refPartial = false
+    var bool hadGap = false
+    var float devP = na
+    var bool bad = false
+    var bool awaitingRecovery = false
+    var bool oldTested = false
+    var float vh = na
+    var float pc = na
+    var float vl = na
+    var float migration = na
+    var bool compressed = false
+    var int evicted = 0
+    var int previousState = 0
+    var bool hadState = false
+    var bool seenHigh = false
+    var bool seenLow = false
+    var int rotation = 0
+    var int rotationResult = 0
+    bool bull = false
+    bool bear = false
+    bool brUp = false
+    bool brDown = false
+    bool hit = false
+    if barstate.isconfirmed and enabled and batchValid and array.size(keys)>0
+        for j = 0 to array.size(keys)-1
+            int key = array.get(keys,j)
+            float srcLow = array.get(srcL,j)
+            float srcHigh = array.get(srcH,j)
+            float srcVol = array.get(srcV,j)
+            float srcClose = array.get(srcC,j)
+            int srcStart = array.get(srcT,j)
+            int srcEnd = array.get(srcE,j)
+            int priorKey = lastKey
+            bool boundary = not na(lastKey) and key != lastKey
+            // Only the first observed segment may receive the partial-history exception.
+            if na(lastKey) and initialPeriod and not hadGap
+                // A user-declared date is not independently verified; require same exchange calendar day.
+                bool listingMatch = listingDate > 0 and str.format_time(listingDate,"yyyy-MM-dd",syminfo.timezone)==str.format_time(srcStart,"yyyy-MM-dd",syminfo.timezone)
+                initialAllowed := historyPolicy == "Adaptive" or historyPolicy == "Available History" or (historyPolicy == "IPO-aware" and listingMatch)
+                initialPartial := initialAllowed
+                started := initialAllowed
+                bad := false
+            lastKey := key
+            if boundary
+                // Archive the previous *applied* reference before replacing it.
+                // Source profile is only displayed from its confirmation time onward.
+                if visible and not na(ref) and not na(refStart) and srcStart>refStart and not na(pc)
+                    array.push(pastBoxes,box.new(refStart,vh,srcStart,vl,xloc=xloc.bar_time,border_color=color.new(c,58),bgcolor=color.new(c,primary and compressed?78:areaTrans),text=refPartial?"Partial":"",text_color=c,text_size=size.tiny))
+                    if showPOC
+                        array.push(pastPOCs,line.new(refStart,pc,srcStart,pc,xloc=xloc.bar_time,color=color.new(c,52),style=line.style_dashed))
+                    if drawHist
+                        array.push(pastHist,f_hist(ref,refStart,math.max(1,int((srcStart-refStart)*histWidth/100.0)),false,true,c,histTrans,array.max(ref.mass)))
+                    if array.size(pastBoxes)>historyCount
+                        box.delete(array.shift(pastBoxes))
+                    if array.size(pastPOCs)>historyCount
+                        line.delete(array.shift(pastPOCs))
+                    if array.size(pastHist)>historyCount
+                        polyline.delete(array.shift(pastHist))
+                Profile previousRef = ref
+                ref := na
+                profileOverlap := na
+                centroidMigration := na
+                widthRatio := na
+                refStart := na
+                developing := na
+                devH := na
+                devL := na
+                bool closingPartial = initialPartial
+                bool priorPartial = refPartial
+                refPartial := false
+                refCount := 0
+                refFirst := na
+                refLast := na
+                refVolume := na
+                refSeconds := na
+                if started and not bad and array.size(ls)>0
+                    [nh,np,nl,profile] = f_profile(ls,hs,vs,ts)
+                    if not na(np)
+                        ref := profile
+                        if awaitingRecovery and not closingPartial
+                            if primary
+                                array.set(quarantineQC,1,array.get(quarantineQC,1)+1)
+                            awaitingRecovery := false
+                        if primary
+                            [ent,sk,center] = f_moments(profile)
+                            if not closingPartial and not priorPartial and not na(previousRef)
+                                profileOverlap := f_overlap(previousRef,profile)
+                                centroidMigration := not na(priorCentroid) and priorCentroid!=0 ? 100*(center-priorCentroid)/math.abs(priorCentroid) : na
+                            priorCentroid := closingPartial?na:center
+                        refCount := array.size(ls)
+                        refFirst := periodFirst
+                        refLast := periodLast
+                        refVolume := array.sum(vs)
+                        refSeconds := array.sum(ts)
+                        // On higher chart intervals the engine commits only at chart close.
+                        refStart := math.max(srcStart,time)
+                        refPartial := closingPartial
+                        if primary and not closingPartial
+                            array.push(archive,profile)
+                            if array.size(archive)>stackCount
+                                array.shift(archive)
+                        if not closingPartial and not priorPartial and not na(pc) and not oldTested and (pc < nl or pc > nh)
+                            if not array.includes(active,pc)
+                                if array.size(active) >= memoryCap
+                                    array.shift(active)
+                                    array.shift(origins)
+                                    array.shift(sourceOrigins)
+                                    evicted += 1
+                                array.push(active,pc)
+                                array.push(origins,math.max(srcStart,time))
+                                array.push(sourceOrigins,refOrigin)
+                        refOrigin := priorKey
+                        migration := not closingPartial and not priorPartial and not na(pc) and pc != 0 ? 100*(np-pc)/math.abs(pc) : na
+                        float width = np != 0 ? (nh-nl)/math.abs(np) : na
+                        widthRatio := not closingPartial and array.size(widths)==8 and array.avg(widths)>0 ? width/array.avg(widths) : na
+                        compressed := not closingPartial and array.size(widths)==8 and not na(width) and width < array.avg(widths)*compressionRatio
+                        if not closingPartial and not na(width)
+                            array.push(widths,width)
+                            if array.size(widths)>8
+                                array.shift(widths)
+                        vh := nh
+                        pc := np
+                        vl := nl
+                    else
+                        vh := na
+                        pc := na
+                        vl := na
+                        migration := na
+                        compressed := false
+                        array.clear(widths)
+                else
+                    vh := na
+                    pc := na
+                    vl := na
+                    migration := na
+                    compressed := false
+                    array.clear(widths)
+                if not started or bad or na(pc)
+                    priorCentroid := na
+                    array.clear(active)
+                    array.clear(origins)
+                    array.clear(sourceOrigins)
+                    array.clear(archive)
+                periodFirst := na
+                periodLast := na
+                array.clear(ls)
+                array.clear(hs)
+                array.clear(vs)
+                array.clear(ts)
+                started := true
+                initialPeriod := false
+                initialPartial := false
+                bad := false
+                oldTested := false
+                hadState := false
+                seenHigh := false
+                seenLow := false
+                rotation := 0
+                rotationResult := 0
+                if primary and dynamicsOn
+                    f_interrupt(auction,1)
+                    auction := f_auction(refPartial?na:ref)
+            confirmedEnd := srcEnd
+            if started
+                bool injected = faultTest and faultStamp>0 and srcStart<=faultStamp and faultStamp<srcEnd
+                bool knownRoll = syminfo.type=="futures" and rollStamp>0 and srcStart<=rollStamp and rollStamp<srcEnd
+                if not bad and (injected or knownRoll or f_invalidSource(srcLow,srcHigh,srcClose,srcVol,srcStart,srcEnd,key,array.size(ls),cap,alpha))
+                    bad := true
+                    // Quarantine current reference and memory on malformed/capped input.
+                    vh := na
+                    pc := na
+                    vl := na
+                    ref := na
+                    refPartial := false
+                    refCount := 0
+                    refFirst := na
+                    refLast := na
+                    refVolume := na
+                    refSeconds := na
+                    refStart := na
+                    migration := na
+                    compressed := false
+                    developing := na
+                    devH := na
+                    devL := na
+                    devP := na
+                    combined := na
+                    stackDev := na
+                    profileOverlap := na
+                    centroidMigration := na
+                    priorCentroid := na
+                    widthRatio := na
+                    array.clear(widths)
+                    array.clear(active)
+                    array.clear(origins)
+                    array.clear(sourceOrigins)
+                    array.clear(archive)
+                    hadState := false
+                    rotation := 0
+                    rotationResult := 0
+                    bull := false
+                    bear := false
+                    brUp := false
+                    brDown := false
+                    hit := false
+                    if primary and dynamicsOn
+                        f_interrupt(auction,2)
+                        auction := na
+                    awaitingRecovery := true
+                    if primary
+                        array.set(quarantineQC,0,array.get(quarantineQC,0)+1)
+                        bool clean = na(ref) and na(pc) and na(vh) and na(vl) and na(developing) and na(combined) and na(stackDev) and array.size(active)==0 and array.size(archive)==0 and na(auction)
+                        if not clean
+                            array.set(quarantineQC,2,array.get(quarantineQC,2)+1)
+                else if not bad
+                    periodFirst := na(periodFirst)?srcStart:periodFirst
+                    periodLast := srcEnd
+                    array.push(ls,srcLow)
+                    array.push(hs,srcHigh)
+                    array.push(vs,math.max(0,nz(srcVol)))
+                    array.push(ts,(srcEnd-srcStart)/1000.0)
+            if not bad and not na(pc) and srcLow <= pc and srcHigh >= pc
+                oldTested := true
+            if not bad and array.size(active)>0
+                for i = array.size(active)-1 to 0
+                    float level = array.get(active,i)
+                    if srcLow <= level and srcHigh >= level
+                        if primary and showMemory and touchedMemory and srcEnd>array.get(origins,i)
+                            array.push(touched,line.new(array.get(origins,i),level,math.max(srcStart,array.get(origins,i)+1),level,xloc=xloc.bar_time,color=color.new(vpocColor,retestTrans),width=1))
+                            if array.size(touched)>100
+                                line.delete(array.shift(touched))
+                            if retestMarks
+                                string markText = retestDates ? str.format_time(srcStart,"dd MMM yy",syminfo.timezone) : " "
+                                array.push(touchTags,label.new(srcStart,level,markText,xloc=xloc.bar_time,style=label.style_label_right,color=color.new(vpocColor,retestTrans),textcolor=color.white,size=size.small,tooltip="Range retest proxy: "+str.format_time(srcStart,"dd MMM yyyy",syminfo.timezone)))
+                                if array.size(touchTags)>100
+                                    label.delete(array.shift(touchTags))
+                        array.remove(active,i)
+                        array.remove(origins,i)
+                        array.remove(sourceOrigins,i)
+                        hit := true
+            if primary and dynamicsOn and not na(auction) and not refPartial and not na(vh) and vh>vl and not bad and not na(srcClose)
+                f_advance(auction,srcClose,vh,vl,srcStart,srcEnd)
+            if not bad and not refPartial and not na(vh) and vh>vl
+                int s = srcClose>vh ? 1 : srcClose<vl ? -1 : 0
+                if rotation==1 and rotationResult==0
+                    if srcClose>=vh
+                        rotationResult := 1
+                    else if srcClose<vl
+                        rotationResult := -1
+                if rotation==-1 and rotationResult==0
+                    if srcClose<=vl
+                        rotationResult := 1
+                    else if srcClose>vh
+                        rotationResult := -1
+                if hadState
+                    brUp := brUp or (s==1 and previousState!=1)
+                    brDown := brDown or (s==-1 and previousState!=-1)
+                    if rotation==0 and not (seenHigh and seenLow)
+                        bool newBull = previousState==-1 and s==0 and srcClose<vh
+                        bool newBear = previousState==1 and s==0 and srcClose>vl
+                        bull := bull or newBull
+                        bear := bear or newBear
+                        if newBull or newBear
+                            rotation := newBull ? 1 : -1
+                seenHigh := seenHigh or srcClose>=vh
+                seenLow := seenLow or srcClose<=vl
+                previousState := s
+                hadState := true
+    else if barstate.isconfirmed and enabled
+        // Empty lower-TF arrays before any observed history are not a midstream outage.
+        bool observedGap = not na(lastKey)
+        if observedGap
+            awaitingRecovery := true
+            hadGap := true
+            initialPeriod := false
+        initialPartial := false
+        refPartial := false
+        lastKey := na
+        started := false
+        bad := true
+        vh := na
+        pc := na
+        vl := na
+        migration := na
+        compressed := false
+        refCount := 0
+        refFirst := na
+        refLast := na
+        refVolume := na
+        refSeconds := na
+        refOrigin := na
+        periodFirst := na
+        periodLast := na
+        array.clear(ls)
+        array.clear(hs)
+        array.clear(vs)
+        array.clear(ts)
+        array.clear(active)
+        array.clear(origins)
+        array.clear(sourceOrigins)
+        array.clear(archive)
+        ref := na
+        combined := na
+        stackDev := na
+        devP := na
+        if primary and dynamicsOn
+            f_interrupt(auction,3)
+        auction := na
+        profileOverlap := na
+        centroidMigration := na
+        priorCentroid := na
+        widthRatio := na
+        refStart := na
+        developing := na
+        devH := na
+        devL := na
+        array.clear(widths)
+        hadState := false
+        rotation := 0
+        rotationResult := 0
+        if primary and observedGap
+            array.set(quarantineQC,0,array.get(quarantineQC,0)+1)
+            bool clean = na(ref) and na(pc) and na(vh) and na(vl) and na(developing) and na(combined) and na(stackDev) and array.size(active)==0 and array.size(archive)==0 and na(auction)
+            if not clean
+                array.set(quarantineQC,2,array.get(quarantineQC,2)+1)
+    float upper = na
+    float lower = na
+    if array.size(active)>0
+        for i = 0 to array.size(active)-1
+            float p = array.get(active,i)
+            if p>close and (na(upper) or p<upper)
+                upper := p
+            if p<close and (na(lower) or p>lower)
+                lower := p
+    // Cache only confirmed developing data; avoid rebuilding it on every tick.
+    if visible and ((primary and (showDeveloping or showStack)) or (showFallback and initialAllowed and initialPeriod and na(ref))) and (barstate.islastconfirmedhistory or (barstate.islast and barstate.isconfirmed))
+        developing := na
+        devH := na
+        devL := na
+        devP := na
+        if started and not bad and array.size(ls)>0
+            [dh,dp,dl,dpProfile] = f_profile(ls,hs,vs,ts)
+            if not na(dp)
+                developing := dpProfile
+                devH := dh
+                devL := dl
+                devP := dp
+    if primary and showStack and (barstate.islastconfirmedhistory or (barstate.islast and barstate.isconfirmed))
+        combined := na
+        stackDev := na
+        if array.size(archive)>0
+            int periodEnd = time_close(tf)
+            float fraction = not na(lastKey) and not na(periodEnd) and periodEnd>lastKey ? math.max(0.0,math.min(1.0,(confirmedEnd-lastKey)*1.0/(periodEnd-lastKey))) : 0.0
+            [totalProfile,currentProfile] = f_stack(archive,developing,fraction)
+            combined := totalProfile
+            stackDev := currentProfile
+    if barstate.islast and visible
+        box.delete(liveBox)
+        box.delete(devBox)
+        box.delete(extensionBox)
+        polyline.delete(stackDevHist)
+        polyline.delete(liveHist)
+        polyline.delete(devHist)
+        polyline.delete(stackHist)
+        extensionBox := na
+        stackDevHist := na
+        liveBox := na
+        devBox := na
+        liveHist := na
+        devHist := na
+        stackHist := na
+        for item in liveLines
+            line.delete(item)
+        array.clear(liveLines)
+        for item in morphBoxes
+            box.delete(item)
+        array.clear(morphBoxes)
+        for item in tags
+            label.delete(item)
+        array.clear(tags)
+        int labelX = bar_index+rightOffset+10
+        int contextLabelX = labelAlign != "Staggered" ? labelX : bar_index+2
+        int periodEnd = time_close(tf)
+        int calendarEnd = math.max(nz(periodEnd,time_close),time_close)
+        int endX = primary ? time_close : math.min(calendarEnd,time_close)
+        int projectionX = labelX
+        if not na(ref) and not na(refStart) and not na(pc) and endX>refStart
+            liveBox := box.new(refStart,vh,endX,vl,xloc=xloc.bar_time,border_color=color.new(c,45),bgcolor=compressed and primary?color.new(color.rgb(220,181,65),78):color.new(c,math.max(0,areaTrans-4)),text=refPartial?"Partial history":"",text_color=c,text_size=size.tiny)
+            if drawHist
+                liveHist := f_hist(ref,refStart,math.max(1,int((calendarEnd-refStart)*histWidth/100.0)),false,true,c,math.max(0,histTrans-10),array.max(ref.mass))
+            if showPOC
+                array.push(liveLines,line.new(refStart,pc,endX,pc,xloc=xloc.bar_time,color=color.new(c,38),style=line.style_dashed))
+            string originText = (not referenceDates and not refPartial) or na(refOrigin) ? "" : " ("+str.format_time(refOrigin,tf=="12M"?"yyyy":tf=="1M" or tf=="3M"?"MMM yy":"dd MMM yy",syminfo.timezone)+")"
+            f_tag(tags,primary?labelX:contextLabelX,vh,titleText+highName+originText+(refPartial?" (Partial)":""),c)
+            f_tag(tags,primary?labelX:contextLabelX,vl,titleText+lowName+originText+(refPartial?" (Partial)":""),c)
+            if visible
+                extensionBox := box.new(bar_index+1,vh,primary?projectionX:contextLabelX,vl,xloc=xloc.bar_index,border_color=color.new(c,100),bgcolor=compressed?color.new(color.rgb(220,181,65),78):color.new(c,math.max(0,areaTrans-4)))
+                if showPOC and showPOCLabel
+                    f_tag(tags,primary?labelX:contextLabelX,pc,titleText+pocName+originText+(refPartial?" (Partial)":""),c)
+                array.push(liveLines,line.new(bar_index,vh,primary?projectionX:contextLabelX,vh,xloc=xloc.bar_index,color=color.new(c,38)))
+                array.push(liveLines,line.new(bar_index,vl,primary?projectionX:contextLabelX,vl,xloc=xloc.bar_index,color=color.new(c,38)))
+            if showPivots and not refPartial and (primary or secondaryPivots)
+                for k=1 to pivotCount
+                    float resistance = vh+k*(vh-pc)
+                    float support = vl-k*(pc-vl)
+                    int px = primary ? labelX : contextLabelX
+                    array.push(liveLines,line.new(refStart,resistance,endX,resistance,xloc=xloc.bar_time,color=color.new(c,70)))
+                    array.push(liveLines,line.new(refStart,support,endX,support,xloc=xloc.bar_time,color=color.new(c,70)))
+                    array.push(liveLines,line.new(bar_index,resistance,px,resistance,xloc=xloc.bar_index,color=color.new(c,70)))
+                    array.push(liveLines,line.new(bar_index,support,px,support,xloc=xloc.bar_index,color=color.new(c,70)))
+                    if showPivotLabels
+                        f_tag(tags,px,resistance,titleText+" R"+str.tostring(k)+originText,c)
+                        f_tag(tags,px,support,titleText+" S"+str.tostring(k)+originText,c)
+        if primary and (morphTable or morphNodes or morphRegions)
+            if not na(ref) and not refPartial
+                [entropy,skew,center] = f_moments(ref)
+                [peaks,valleys,scores,basinMasses,votes,rawCount,scales] = f_persistent(ref)
+                array<float> valleyScores = array.new_float()
+                for k=0 to (array.size(valleys)==0?na:array.size(valleys)-1)
+                    array.push(valleyScores,math.min(array.get(scores,k),array.get(scores,k+1)))
+                array<int> pickedH = f_select(ref,peaks,scores,6,morphMode=="Minimal")
+                array<int> pickedL = f_select(ref,valleys,valleyScores,5,morphMode=="Minimal")
+                if morphTable
+                    table.clear(morphPanel,0,0,1,23)
+                    f_metric(0,"ATLAS morphology",titleText+" reference")
+                    f_metric(1,"Hybrid peaks / valleys",str.tostring(array.size(peaks))+" / "+str.tostring(array.size(valleys)))
+                    f_metric(2,"Normalized entropy",str.tostring(entropy,"#.####"))
+                    f_metric(3,"Skewness",str.tostring(skew,"#.####"))
+                    f_metric(4,"Activity centroid",str.tostring(center,format.mintick))
+                    f_metric(5,"Volume-time TV",str.tostring(ref.disagreement,"#.####"))
+                    f_metric(6,"Prior profile overlap",str.tostring(profileOverlap,"#.####"))
+                    f_metric(7,"Centroid migration %",str.tostring(centroidMigration,"#.####"))
+                    f_metric(8,"Width / prior 8 mean",str.tostring(widthRatio,"#.####"))
+                    f_metric(9,"Coverage","Observed only")
+                    f_metric(10,"Candidates / retained",str.tostring(rawCount)+" / "+str.tostring(array.size(peaks)))
+                    f_metric(11,"Scales / min votes",str.tostring(scales)+" / "+str.tostring(minVotes))
+                    f_metric(12,"Displayed H / L",morphNodes?str.tostring(array.size(pickedH))+" / "+str.tostring(array.size(pickedL)):"Off")
+                    if morphMode=="Research"
+                        for k=0 to (array.size(pickedH)==0?na:array.size(pickedH)-1)
+                            int j = array.get(pickedH,k)
+                            f_metric(13+k,"H"+str.tostring(j+1)+" @ "+str.tostring(f_center(ref,array.get(peaks,j)),format.mintick),str.tostring(array.get(votes,j))+"/3 | mass "+str.tostring(100*array.get(basinMasses,j),"#.0")+"% | score "+str.tostring(array.get(scores,j),"#.00"))
+                        for k=0 to (array.size(pickedL)==0?na:array.size(pickedL)-1)
+                            int j = array.get(pickedL,k)
+                            f_metric(19+k,"L"+str.tostring(j+1),str.tostring(f_center(ref,array.get(valleys,j)),format.mintick))
+                if morphRegions and array.size(peaks)>1
+                    array<int> rankedBasins = array.sort_indices(scores,order.descending)
+                    for i=0 to math.min(6,array.size(rankedBasins))-1
+                        int k = array.get(rankedBasins,i)
+                        float bottom = k==0 ? ref.base : math.min(ref.top,ref.base+(array.get(valleys,k-1)+1)*ref.step)
+                        float top = k==array.size(peaks)-1 ? ref.top : math.min(ref.top,ref.base+(array.get(valleys,k)+1)*ref.step)
+                        array.push(morphBoxes,box.new(bar_index+1,top,labelX,bottom,xloc=xloc.bar_index,border_color=color.new(hvnColor,85),bgcolor=color.new(hvnColor,95),text="",text_color=hvnColor,text_size=size.tiny))
+                    if morphTable
+                        f_metric(12,"Shown H/L; basins",(morphNodes?str.tostring(array.size(pickedH))+"/"+str.tostring(array.size(pickedL)):"Off")+"; "+str.tostring(math.min(6,array.size(peaks)))+"/"+str.tostring(array.size(peaks)))
+                if morphNodes
+                    // Separate morphology from the price-label lane. Minimal is lines only.
+                    int nodeEnd = bar_index+math.max(2,rightOffset)
+                    for k in pickedH
+                        float y = f_center(ref,array.get(peaks,k))
+                        array.push(liveLines,line.new(bar_index,y,nodeEnd,y,color=color.new(hvnColor,25),style=line.style_dashed))
+                        if morphMode=="Structural" and showRightLabels and labelMode!="Off"
+                            array.push(tags,label.new(nodeEnd,y,"H"+str.tostring(k+1),style=label.style_none,textcolor=hvnColor,size=size.tiny,tooltip="Hybrid peak @ "+str.tostring(y,format.mintick)))
+                    for k in pickedL
+                        float y = f_center(ref,array.get(valleys,k))
+                        array.push(liveLines,line.new(bar_index,y,nodeEnd,y,color=color.new(lvnColor,25),style=line.style_dotted))
+                        if morphMode=="Structural" and showRightLabels and labelMode!="Off"
+                            array.push(tags,label.new(nodeEnd,y,"L"+str.tostring(k+1),style=label.style_none,textcolor=lvnColor,size=size.tiny,tooltip="Hybrid valley @ "+str.tostring(y,format.mintick)))
+            else if morphTable
+                table.clear(morphPanel,0,0,1,23)
+                f_metric(0,"ATLAS morphology","No eligible completed reference")
+        if primary and showMemory and array.size(active)>0
+            for i=0 to array.size(active)-1
+                float p = array.get(active,i)
+                bool nearest = p==upper or p==lower
+                if allMemory or nearest
+                    array.push(liveLines,line.new(array.get(origins,i),p,math.max(time_close,array.get(origins,i)+1),p,xloc=xloc.bar_time,extend=extend.right,color=color.new(vpocColor,nearest?5:45),width=1))
+                    if nearest
+                        f_tag(tags,labelAlign!="Staggered"?labelX:labelX+18,p,titleText+" VPOC"+(labelDates?" ("+str.format_time(array.get(sourceOrigins,i),tf=="12M"?"yyyy":tf=="1M" or tf=="3M"?"MMM yy":"dd MMM yy",syminfo.timezone)+")":""),vpocColor)
+        bool fallback = showFallback and initialAllowed and initialPeriod and na(ref) and not bad and not na(developing)
+        if fallback
+            int start = bar_index+1
+            int finish = primary ? labelX : contextLabelX
+            string fallbackName = titleText+" Available History (Developing)"
+            devBox := box.new(start,devH,finish,devL,xloc=xloc.bar_index,border_color=color.new(c,45),bgcolor=color.new(c,areaTrans),text=coverageWarnings?"Unverified initial coverage":"",text_color=c,text_size=size.tiny)
+            if drawHist
+                devHist := f_hist(developing,start,math.max(1,int((finish-start)*histWidth/100.0)),false,false,c,histTrans,array.max(developing.mass))
+            f_tag(tags,finish,devH,fallbackName+highName,c)
+            f_tag(tags,finish,devL,fallbackName+lowName,c)
+            if showPOC and showPOCLabel
+                f_tag(tags,finish,devP,fallbackName+pocName,c)
+        else if primary and showDeveloping and not na(developing)
+            // Projection is a provisional snapshot, not the next frozen VA.
+            int start = bar_index+1
+            int finish = bar_index+rightOffset+8
+            devBox := box.new(start,devH,finish,devL,xloc=xloc.bar_index,border_color=color.new(c,53),bgcolor=color.new(c,86),text="Developing",text_color=color.new(c,0),text_size=size.tiny,text_halign=text.align_right,text_valign=text.align_top)
+            devHist := f_hist(developing,start,math.max(4,rightOffset+4),false,false,c,54,array.max(developing.mass))
+        if primary and showStack and not na(combined) and array.size(archive)>0
+            int anchor = bar_index+rightOffset+stackWidth+stackGap
+            stackHist := f_hist(combined,anchor,stackWidth,true,false,stackColor,stackTrans,array.max(combined.mass))
+            if not na(stackDev)
+                stackDevHist := f_hist(stackDev,anchor,stackWidth,true,false,devColor,devTrans,array.max(combined.mass))
+            if showStackTitle and showRightLabels and labelMode != "Off"
+                array.push(tags,label.new(anchor,combined.top,"Stack "+str.tostring(array.size(archive))+(not na(developing)?" + dev":""),xloc=xloc.bar_index,style=label.style_label_down,color=color.new(c,20),textcolor=color.white,size=size.tiny))
+    if barstate.islast and primary
+        array.set(rotationTotals,4,not na(auction) and auction.rotationSide!=0?1:0)
+    if barstate.islast and primary and dynamicsTable
+        table.clear(dynPanel,0,0,1,12)
+        table.cell(dynPanel,0,0," ",bgcolor=diagBg,text_size=size.normal)
+        table.cell(dynPanel,1,0," ",bgcolor=diagBg,text_size=size.normal)
+        f_dynCell(0,"ATLAS auction",titleText+" reference")
+        if dynamicsOn and not na(auction) and not refPartial and not bad and auction.samples>0
+            string status = auction.state==0?"Inside value":auction.state==1?"Exploring above":auction.state==-1?"Exploring below":auction.state==2?"Accepted above":"Accepted below"
+            f_dynCell(1,"State",status)
+            f_dynCell(2,"Accepted / rejected",str.tostring(auction.accepts)+" / "+str.tostring(auction.rejects))
+            f_dynCell(3,"Invalidated acceptances",str.tostring(auction.invalidations))
+            f_dynCell(4,"Rotation complete / fail",str.tostring(auction.rotations)+" / "+str.tostring(auction.rotationFails))
+            f_dynCell(5,"Basin / transitions",(auction.basin<0?"Outside / N/A":str.tostring(auction.basin+1))+" | "+str.tostring(auction.basinChanges))
+            f_dynCell(6,"LVN crossings / gap subset",str.tostring(auction.lvnCrosses)+" / "+str.tostring(auction.lvnGapCrosses))
+            f_dynCell(7,"Relative value width",na(widthRatio)?"N/A":widthRatio<compressionRatio?"Compressed":widthRatio>expansionRatio?"Expanded":"Normal")
+            f_dynCell(8,"Latest event",auction.event)
+            f_dynCell(9,"Confirmed source closes",str.tostring(auction.samples))
+            f_dynCell(10,"Cutoff",str.format_time(auction.lastEnd,"yyyy-MM-dd HH:mm",syminfo.timezone))
+            f_dynCell(11,"Coverage","Observed only; uncalibrated")
+        else
+            f_dynCell(1,"State","Unavailable / disabled")
+    [refPartial?na:vh,refPartial?na:pc,refPartial?na:vl,migration,compressed,upper,lower,bull,bear,brUp,brDown,hit,rotation,rotationResult,evicted,bad,refPartial,refCount,refFirst,refLast,refVolume,refSeconds,vh,pc,vl]
+
+[dH,dP,dL,dM,dC,dU,dB,dBull,dBear,dUp,dDn,dHit,dRot,dRes,dEv,dBad,dPartial,dCount,dFirst,dLast,dVolume,dSeconds,dRawH,dRawP,dRawL] = f_engine(keyD, dailyEligible, showD, focus=="D", "1D", "Daily")
+[wH,wP,wL,wM,wC,wU,wB,wBull,wBear,wUp,wDn,wHit,wRot,wRes,wEv,wBad,wPartial,wCount,wFirst,wLast,wVolume,wSeconds,wRawH,wRawP,wRawL] = f_engine(keyW, supported, showW, focus=="W", "1W", "Weekly")
+[mH,mP,mL,mM,mC,mU,mB,mBull,mBear,mUp,mDn,mHit,mRot,mRes,mEv,mBad,mPartial,mCount,mFirst,mLast,mVolume,mSeconds,mRawH,mRawP,mRawL] = f_engine(keyM, supported, showM, focus=="M", "1M", "Monthly")
+[qH,qP,qL,qM,qC,qU,qB,qBull,qBear,qUp,qDn,qHit,qRot,qRes,qEv,qBad,qPartial,qCount,qFirst,qLast,qVolume,qSeconds,qRawH,qRawP,qRawL] = f_engine(keyQ, supported, showQ, focus=="Q", "3M", "Quarterly")
+[yH,yP,yL,yM,yC,yU,yB,yBull,yBear,yUp,yDn,yHit,yRot,yRes,yEv,yBad,yPartial,yCount,yFirst,yLast,yVolume,ySeconds,yRawH,yRawP,yRawL] = f_engine(keyY, supported, showY, focus=="Y", "12M", "Yearly")
+
+if barstate.islast and ledgerOn
+    table.clear(ledgerPanel,0,0,1,12)
+    table.cell(ledgerPanel,0,0,"Event ledger (replayed)",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,0,focus+" | "+sourceTf+"m",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,0,1,"Total / retained",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,1,str.tostring(array.get(ledgerMeta,0))+" / "+str.tostring(array.size(ledgerRows)),bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,0,2,"Sequence fingerprint",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,2,str.tostring(array.get(ledgerMeta,1)),bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,0,3,"Censored / interrupted",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,3,str.tostring(array.get(ledgerMeta,2))+" / "+str.tostring(array.get(ledgerMeta,3)),bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    int openRot = array.get(rotationTotals,4)
+    int balance = array.get(rotationTotals,0)-array.get(rotationTotals,1)-array.get(rotationTotals,2)-array.get(rotationTotals,3)-openRot
+    table.cell(ledgerPanel,0,10,"Rotation S/C/F/X/O",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,10,str.tostring(array.get(rotationTotals,0))+" / "+str.tostring(array.get(rotationTotals,1))+" / "+str.tostring(array.get(rotationTotals,2))+" / "+str.tostring(array.get(rotationTotals,3))+" / "+str.tostring(openRot),bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,0,11,"Rotation balance",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,11,balance==0?"PASS (0)":"FAIL ("+str.tostring(balance)+")",bgcolor=diagBg,text_color=balance==0?color.green:color.red,text_size=size.small)
+    int identityErrors = array.get(rotationIdentity,1)+(openRot==(array.get(rotationIdentity,0)>0?1:0)?0:1)
+    table.cell(ledgerPanel,0,12,"Rotation identity",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(ledgerPanel,1,12,identityErrors==0?"PASS (0)":"FAIL ("+str.tostring(identityErrors)+")",bgcolor=diagBg,text_color=identityErrors==0?color.green:color.red,text_size=size.small)
+    if array.size(ledgerRows)>0
+        for k=0 to math.min(5,array.size(ledgerRows)-1)
+            table.cell(ledgerPanel,0,k+4,"Recent "+str.tostring(k+1),bgcolor=diagBg,text_color=diagFg,text_size=size.tiny)
+            table.cell(ledgerPanel,1,k+4,array.get(ledgerRows,array.size(ledgerRows)-1-k),bgcolor=diagBg,text_color=diagFg,text_size=size.tiny)
+
+// Price-based collision heuristic. Pine cannot observe rendered label dimensions.
+if barstate.islast and labelAlign == "Auto" and array.size(currentPriceTags)>1
+    array<float> occupied = array.new_float(4,na)
+    array<float> prices = array.new_float()
+    for tag in currentPriceTags
+        array.push(prices,label.get_y(tag))
+    array<int> sortedIndices = array.sort_indices(prices,order.ascending)
+    float separation = math.max(syminfo.mintick,math.abs(close)*0.012)
+    for idx in sortedIndices
+        label tag = array.get(currentPriceTags,idx)
+        float y = label.get_y(tag)
+        int lane = 0
+        while lane<3 and not na(array.get(occupied,lane)) and y-array.get(occupied,lane)<separation
+            lane += 1
+        array.set(occupied,lane,y)
+        label.set_x(tag,compactPlacement?bar_index+2+lane*5:bar_index+rightOffset+10+lane*18)
+
+// Numerical outputs remain available in Data Window, never painted as stepped lines.
+plot(dH, "Daily VAH", display=display.data_window)
+plot(dP, "Daily POC", display=display.data_window)
+plot(dL, "Daily VAL", display=display.data_window)
+plot(wH, "Weekly VAH", display=display.data_window)
+plot(wP, "Weekly POC", display=display.data_window)
+plot(wL, "Weekly VAL", display=display.data_window)
+plot(mH, "Monthly VAH", display=display.data_window)
+plot(mP, "Monthly POC", display=display.data_window)
+plot(mL, "Monthly VAL", display=display.data_window)
+plot(qH, "Quarterly VAH", display=display.data_window)
+plot(qP, "Quarterly POC", display=display.data_window)
+plot(qL, "Quarterly VAL", display=display.data_window)
+plot(yH, "Yearly VAH", display=display.data_window)
+plot(yP, "Yearly POC", display=display.data_window)
+plot(yL, "Yearly VAL", display=display.data_window)
+
+float fH = focus=="D" ? dH : focus=="W" ? wH : focus=="M" ? mH : focus=="Q" ? qH : yH
+float fP = focus=="D" ? dP : focus=="W" ? wP : focus=="M" ? mP : focus=="Q" ? qP : yP
+float fL = focus=="D" ? dL : focus=="W" ? wL : focus=="M" ? mL : focus=="Q" ? qL : yL
+float fU = focus=="D" ? dU : focus=="W" ? wU : focus=="M" ? mU : focus=="Q" ? qU : yU
+float fB = focus=="D" ? dB : focus=="W" ? wB : focus=="M" ? mB : focus=="Q" ? qB : yB
+bool fBull = focus=="D" ? dBull : focus=="W" ? wBull : focus=="M" ? mBull : focus=="Q" ? qBull : yBull
+bool fBear = focus=="D" ? dBear : focus=="W" ? wBear : focus=="M" ? mBear : focus=="Q" ? qBear : yBear
+bool fUp = focus=="D" ? dUp : focus=="W" ? wUp : focus=="M" ? mUp : focus=="Q" ? qUp : yUp
+bool fDn = focus=="D" ? dDn : focus=="W" ? wDn : focus=="M" ? mDn : focus=="Q" ? qDn : yDn
+bool fHit = focus=="D" ? dHit : focus=="W" ? wHit : focus=="M" ? mHit : focus=="Q" ? qHit : yHit
+int fRot = focus=="D" ? dRot : focus=="W" ? wRot : focus=="M" ? mRot : focus=="Q" ? qRot : yRot
+int fRes = focus=="D" ? dRes : focus=="W" ? wRes : focus=="M" ? mRes : focus=="Q" ? qRes : yRes
+
+// Calendar-span overlap proxy: not exact shared observed bars or statistical dependence.
+f_spanOverlap(int a,int b,int c,int d) =>
+    float result = na
+    if not na(a) and not na(b) and not na(c) and not na(d) and b>a and d>c
+        float inter = math.max(0,math.min(b,d)-math.max(a,c))
+        result := inter/((b-a)+(d-c)-inter)
+    result
+// Eligible spans must be finite and positive; unknown overlap is not independence.
+f_spanWeight(array<int> starts,array<int> ends,array<bool> eligible,int i) =>
+    float redundancy = 0.0
+    for j=0 to array.size(starts)-1
+        if i!=j and array.get(eligible,j)
+            redundancy += f_spanOverlap(array.get(starts,i),array.get(ends,i),array.get(starts,j),array.get(ends,j))
+    1.0/(1.0+redundancy)
+// Deterministic checks of the actual Pine overlap function, including nested spans.
+f_spanTests() =>
+    int passed = 0
+    passed += f_spanOverlap(0,10,0,10)==1?1:0
+    passed += f_spanOverlap(0,10,10,20)==0?1:0
+    passed += math.abs(f_spanOverlap(0,10,2,7)-0.5)<1e-9?1:0
+    passed += math.abs(f_spanOverlap(0,10,5,15)-1.0/3)<1e-9?1:0
+    passed += f_spanOverlap(5,15,0,10)==f_spanOverlap(0,10,5,15)?1:0
+    passed += na(f_spanOverlap(0,0,5,15))?1:0
+    array<int> a = array.from(0,0)
+    array<int> b = array.from(10,10)
+    array<bool> eligible = array.from(true,true)
+    passed += f_spanWeight(a,b,eligible,0)==0.5?1:0
+    array.set(a,1,5)
+    array.set(b,1,15)
+    passed += math.abs(f_spanWeight(a,b,eligible,0)-0.75)<1e-9?1:0
+    array.set(eligible,1,false)
+    passed += f_spanWeight(a,b,eligible,0)==1?1:0
+    array<int> starts = array.from(0,0,20)
+    array<int> ends = array.from(10,10,30)
+    array<bool> use = array.from(true,true,true)
+    float w0 = f_spanWeight(starts,ends,use,0)
+    float w1 = f_spanWeight(starts,ends,use,1)
+    float w2 = f_spanWeight(starts,ends,use,2)
+    passed += math.abs((w0+w1-w2)/(w0+w1+w2))<1e-9?1:0
+    passed
+int focusFirst = focus=="D"?dFirst:focus=="W"?wFirst:focus=="M"?mFirst:focus=="Q"?qFirst:yFirst
+int focusLast = focus=="D"?dLast:focus=="W"?wLast:focus=="M"?mLast:focus=="Q"?qLast:yLast
+int secondFirst = secondary=="D"?dFirst:secondary=="W"?wFirst:secondary=="M"?mFirst:secondary=="Q"?qFirst:secondary=="Y"?yFirst:na
+int secondLast = secondary=="D"?dLast:secondary=="W"?wLast:secondary=="M"?mLast:secondary=="Q"?qLast:secondary=="Y"?yLast:na
+float sharedSpan = secondary==focus or secondary=="Off"?na:f_spanOverlap(focusFirst,focusLast,secondFirst,secondLast)
+float pairEvidence = na(sharedSpan)?na:2.0/(1.0+sharedSpan)
+// Cross-horizon proximity, not independent evidence or a forecast.
+float cH = secondary=="D"?dH:secondary=="W"?wH:secondary=="M"?mH:secondary=="Q"?qH:secondary=="Y"?yH:na
+float cL = secondary=="D"?dL:secondary=="W"?wL:secondary=="M"?mL:secondary=="Q"?qL:secondary=="Y"?yL:na
+float cP = secondary=="D"?dP:secondary=="W"?wP:secondary=="M"?mP:secondary=="Q"?qP:secondary=="Y"?yP:na
+float cU = secondary=="D"?dU:secondary=="W"?wU:secondary=="M"?mU:secondary=="Q"?qU:secondary=="Y"?yU:na
+float cB = secondary=="D"?dB:secondary=="W"?wB:secondary=="M"?mB:secondary=="Q"?qB:secondary=="Y"?yB:na
+var table confPanel = table.new(position.middle_left,2,5,bgcolor=diagBg,frame_color=color.gray,frame_width=1)
+if barstate.islast and confluenceAudit
+    table.cell(confPanel,0,0,"Reference span overlap",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,1,0,focus+" / "+secondary,bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,0,1,"Shared calendar span",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,1,1,na(fP) or na(cP) or na(sharedSpan)?"Unavailable":str.tostring(sharedSpan*100,"#.0")+"%",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,0,2,"Evidence count proxy",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,1,2,na(fP) or na(cP) or na(sharedSpan)?"Unavailable":str.tostring(pairEvidence,"#.##"),bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    int checks = f_spanTests()
+    table.cell(confPanel,0,3,"Overlap self-test",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,1,3,str.tostring(checks)+"/10",bgcolor=diagBg,text_color=checks==10?color.green:color.red,text_size=size.small)
+    table.cell(confPanel,0,4,"Scope",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+    table.cell(confPanel,1,4,"Calendar proxy",bgcolor=diagBg,text_color=diagFg,text_size=size.small)
+var array<box> confluenceBoxes = array.new_box()
+var array<label> confluenceTags = array.new_label()
+if barstate.islast
+    for item in confluenceBoxes
+        box.delete(item)
+    array.clear(confluenceBoxes)
+    for item in confluenceTags
+        label.delete(item)
+    array.clear(confluenceTags)
+    if showConfluence and supported and secondary!=focus and secondary!="Off" and not na(fP) and not na(cP) and not na(sharedSpan)
+        array<float> firstLevels = array.from(fH,fL,fP)
+        array<float> secondLevels = array.from(cH,cL,cP)
+        for side in array.from(-1,1)
+            float bestDistance = na
+            float zoneLo = na
+            float zoneHi = na
+            for a in firstLevels
+                for b in secondLevels
+                    if not na(a) and not na(b)
+                        float mid = (a+b)/2
+                        float separation = math.abs(a-b)/math.max(syminfo.mintick,math.abs(mid))*100
+                        float distance = math.abs(mid-close)
+                        if separation<=confluencePct and (side==1?math.min(a,b)>close:math.max(a,b)<close) and (na(bestDistance) or distance<bestDistance)
+                            bestDistance := distance
+                            zoneLo := math.min(a,b)
+                            zoneHi := math.max(a,b)
+            if not na(zoneLo)
+                float pad = syminfo.mintick/2
+                int x1 = bar_index+rightOffset+3
+                int x2 = x1+5
+                if confluenceMode == "Zones + labels"
+                    array.push(confluenceBoxes,box.new(x1,zoneHi+pad,x2,zoneLo-pad,xloc=xloc.bar_index,border_color=color.new(confluenceColor,35),bgcolor=color.new(confluenceColor,78)))
+                if showRightLabels and labelMode != "Off"
+                    array.push(confluenceTags,label.new(x2,(zoneHi+zoneLo)/2,focus+"/"+secondary+" | span "+str.tostring(sharedSpan*100,"#.0")+"%",xloc=xloc.bar_index,style=label.style_label_down,color=color.new(confluenceColor,20),textcolor=color.white,size=size.tiny,tooltip=str.tostring(zoneLo,format.mintick)+" – "+str.tostring(zoneHi,format.mintick)+" | evidence count proxy: "+str.tostring(pairEvidence,"#.##")+" (not independent probability)"))
+
+plotshape(showSignals and fBull, title="Bullish rotation setup", style=shape.triangleup, location=location.belowbar, color=color.rgb(20, 150, 100), text="ROT+", size=size.tiny, display=display.pane)
+plotshape(showSignals and fBear, title="Bearish rotation setup", style=shape.triangledown, location=location.abovebar, color=color.rgb(200, 80, 80), text="ROT-", size=size.tiny, display=display.pane)
+plotshape(showSignals and fUp, title="Upper value breakout", style=shape.circle, location=location.belowbar, color=color.rgb(35, 170, 90), size=size.tiny, display=display.pane)
+plotshape(showSignals and fDn, title="Lower value breakdown", style=shape.circle, location=location.abovebar, color=color.rgb(180, 55, 55), size=size.tiny, display=display.pane)
+alertcondition(not faultTest and fBull, "Bullish rotation setup", "ATLAS confirmed bullish close-based rotation setup")
+alertcondition(not faultTest and fBear, "Bearish rotation setup", "ATLAS confirmed bearish close-based rotation setup")
+alertcondition(not faultTest and fUp, "Upper value breakout", "ATLAS confirmed close above value")
+alertcondition(not faultTest and fDn, "Lower value breakdown", "ATLAS confirmed close below value")
+alertcondition(not faultTest and fHit, "Historical POC range retest", "ATLAS historical POC range retest proxy")
+
+f_state(float h,float l) =>
+    na(h) or na(l) ? 0 : close>h ? 1 : close<l ? -1 : 0
+
+f_row(table t,int r,string name,float h,float p,float l,float m,bool c,float u,float b,int ev,bool bad) =>
+    int state = f_state(h,l)
+    string status = na(p) ? "N/A" : state==1 ? "Above" : state==-1 ? "Below" : "Inside"
+    color bg = na(p) ? color.gray : state==1 ? color.green : state==-1 ? color.maroon : color.gray
+    table.cell(t,0,r,name,text_color=chart.fg_color)
+    table.cell(t,1,r,status,bgcolor=color.new(bg,75),text_color=chart.fg_color)
+    table.cell(t,2,r,na(p)?"N/A":str.tostring(p,format.mintick),text_color=chart.fg_color)
+    table.cell(t,3,r,na(m)?"N/A":str.tostring(m,"#.##")+"%",text_color=chart.fg_color)
+    table.cell(t,4,r,c?"Narrow":"-",text_color=c?color.orange:chart.fg_color)
+    table.cell(t,5,r,na(u)?"N/A":str.tostring(u,format.mintick),text_color=chart.fg_color)
+    table.cell(t,6,r,na(b)?"N/A":str.tostring(b,format.mintick),text_color=chart.fg_color)
+    table.cell(t,7,r,(bad?"Bad period | ":"")+"Evict " + str.tostring(ev),text_color=chart.fg_color)
+
+f_validSpan(float h,float l,int a,int b) =>
+    not na(h) and not na(l) and not na(a) and not na(b) and b>a
+int available = (f_validSpan(dH,dL,dFirst,dLast)?1:0)+(f_validSpan(wH,wL,wFirst,wLast)?1:0)+(f_validSpan(mH,mL,mFirst,mLast)?1:0)+(f_validSpan(qH,qL,qFirst,qLast)?1:0)+(f_validSpan(yH,yL,yFirst,yLast)?1:0)
+float alignment = available>0 ? (f_state(dH,dL)+f_state(wH,wL)+f_state(mH,mL)+f_state(qH,qL)+f_state(yH,yL))*1.0/available : na
+f_weightedAlignment() =>
+    array<float> highs = array.from(dH,wH,mH,qH,yH)
+    array<float> lows = array.from(dL,wL,mL,qL,yL)
+    array<int> starts = array.from(dFirst,wFirst,mFirst,qFirst,yFirst)
+    array<int> ends = array.from(dLast,wLast,mLast,qLast,yLast)
+    array<bool> eligible = array.new_bool(5,false)
+    for i=0 to 4
+        array.set(eligible,i,f_validSpan(array.get(highs,i),array.get(lows,i),array.get(starts,i),array.get(ends,i)))
+    float num = 0.0
+    float den = 0.0
+    for i=0 to 4
+        if array.get(eligible,i)
+            float weight = f_spanWeight(starts,ends,eligible,i)
+            num += weight*f_state(array.get(highs,i),array.get(lows,i))
+            den += weight
+    den>0?num/den:na
+var int overlapSnapshots = 0
+var int overlapErrors = 0
+bool referenceChanged = nz(dLast,-1)!=nz(dLast[1],-1) or nz(wLast,-1)!=nz(wLast[1],-1) or nz(mLast,-1)!=nz(mLast[1],-1) or nz(qLast,-1)!=nz(qLast[1],-1) or nz(yLast,-1)!=nz(yLast[1],-1)
+if barstate.isconfirmed and referenceChanged
+    array<int> starts = array.from(dFirst,wFirst,mFirst,qFirst,yFirst)
+    array<int> ends = array.from(dLast,wLast,mLast,qLast,yLast)
+    array<bool> eligible = array.from(f_validSpan(dH,dL,dFirst,dLast),f_validSpan(wH,wL,wFirst,wLast),f_validSpan(mH,mL,mFirst,mLast),f_validSpan(qH,qL,qFirst,qLast),f_validSpan(yH,yL,yFirst,yLast))
+    bool anyOverlap = false
+    for i=0 to 4
+        if array.get(eligible,i)
+            float w = f_spanWeight(starts,ends,eligible,i)
+            if na(w) or w<=0 or w>1
+                overlapErrors += 1
+            for j=0 to 4
+                if j>i and array.get(eligible,j)
+                    float overlap = f_spanOverlap(array.get(starts,i),array.get(ends,i),array.get(starts,j),array.get(ends,j))
+                    if na(overlap) or overlap<0 or overlap>1
+                        overlapErrors += 1
+                    else if overlap>0
+                        anyOverlap := true
+                        if na(w) or w>=1
+                            overlapErrors += 1
+    if anyOverlap
+        overlapSnapshots += 1
+var table panel = table.new(position.top_right,8,8,bgcolor=chart.bg_color,frame_color=color.gray,frame_width=1)
+if barstate.islast and showTable
+    array<string> headers = array.from("Scale","State","POC","Migration","Width","VPOC +","VPOC -","Memory / QC")
+    for i=0 to 7
+        table.cell(panel,i,0,array.get(headers,i),text_color=chart.fg_color,bgcolor=color.new(color.gray,75))
+    f_row(panel,1,dailyEligible ? "D" : "D (N/A)",dH,dP,dL,dM,dC,dU,dB,dEv,dBad)
+    if dPartial
+        table.cell(panel,1,1,"Partial / visual only",text_color=chart.fg_color)
+    f_row(panel,2,"W",wH,wP,wL,wM,wC,wU,wB,wEv,wBad)
+    if wPartial
+        table.cell(panel,1,2,"Partial / visual only",text_color=chart.fg_color)
+    f_row(panel,3,"M",mH,mP,mL,mM,mC,mU,mB,mEv,mBad)
+    if mPartial
+        table.cell(panel,1,3,"Partial / visual only",text_color=chart.fg_color)
+    f_row(panel,4,"Q",qH,qP,qL,qM,qC,qU,qB,qEv,qBad)
+    if qPartial
+        table.cell(panel,1,4,"Partial / visual only",text_color=chart.fg_color)
+    f_row(panel,5,"Y",yH,yP,yL,yM,yC,yU,yB,yEv,yBad)
+    if yPartial
+        table.cell(panel,1,5,"Partial / visual only",text_color=chart.fg_color)
+    table.cell(panel,0,6,"Alignment",text_color=chart.fg_color)
+    table.cell(panel,1,6,str.tostring(f_weightedAlignment(),"#.##"),text_color=chart.fg_color)
+    table.cell(panel,2,6,str.tostring(available)+"/5",text_color=chart.fg_color)
+    table.cell(panel,3,6,"Span-weighted proxy",text_color=chart.fg_color)
+    table.cell(panel,0,7,"Focus " + focus,text_color=chart.fg_color)
+    table.cell(panel,1,7,fRot==0?"No rotation":fRes==1?"Complete":fRes==-1?"Failed":fRot==1?"Bull active":"Bear active",text_color=chart.fg_color)
+    table.cell(panel,3,7,not supported ? "Incompatible chart/source" : "Source: " + sourceTf,text_color=chart.fg_color)
+    table.cell(panel,4,7,"Uncalibrated",text_color=chart.fg_color)
+
+
+if barstate.islast and not showTable and (not supported or (diagMode=="Enabled tables" and coverageWarnings and na(fP)))
+    table.cell(panel,0,0,not supported ? "ATLAS: choose standard chart >= source; intraday must be a multiple" : "ATLAS: no confirmed " + focus + " reference (partial/developing may be shown)",text_color=chart.fg_color,bgcolor=color.new(color.gray,85),text_size=size.small)
+
+// Audit display includes partial levels, but does not promote them to signal inputs.
+f_auditRow(table t, int r, string name, int n, int first, int last, float vol, float secs, float h, float p, float l, bool partial) =>
+    table.cell(t,0,r,name+(partial?" partial":""),text_color=chart.fg_color)
+    table.cell(t,1,r,str.tostring(n),text_color=chart.fg_color)
+    table.cell(t,2,r,na(first)?"—":str.format_time(first,"yyyy-MM-dd HH:mm",syminfo.timezone),text_color=chart.fg_color)
+    table.cell(t,3,r,na(last)?"—":str.format_time(last,"yyyy-MM-dd HH:mm",syminfo.timezone),text_color=chart.fg_color)
+    table.cell(t,4,r,str.tostring(vol,"#.##"),text_color=chart.fg_color)
+    table.cell(t,5,r,str.tostring(secs,"#"),text_color=chart.fg_color)
+    table.cell(t,6,r,str.tostring(h,format.mintick)+" / "+str.tostring(p,format.mintick)+" / "+str.tostring(l,format.mintick),text_color=chart.fg_color)
+var table audit = table.new(position.bottom_right,7,10,bgcolor=chart.bg_color,frame_color=color.gray,frame_width=1)
+if barstate.islast and showAudit
+    array<string> cols = array.from("Scale","Source bars","First source","Last source end","Volume","Seconds","VAH / POC / VAL")
+    for i=0 to 6
+        table.cell(audit,i,0,array.get(cols,i),text_color=chart.fg_color,bgcolor=color.new(color.gray,75))
+    f_auditRow(audit,1,"D",dCount,dFirst,dLast,dVolume,dSeconds,dRawH,dRawP,dRawL,dPartial)
+    f_auditRow(audit,2,"W",wCount,wFirst,wLast,wVolume,wSeconds,wRawH,wRawP,wRawL,wPartial)
+    f_auditRow(audit,3,"M",mCount,mFirst,mLast,mVolume,mSeconds,mRawH,mRawP,mRawL,mPartial)
+    f_auditRow(audit,4,"Q",qCount,qFirst,qLast,qVolume,qSeconds,qRawH,qRawP,qRawL,qPartial)
+    f_auditRow(audit,5,"Y",yCount,yFirst,yLast,yVolume,ySeconds,yRawH,yRawP,yRawL,yPartial)
+    table.cell(audit,0,6,"Source "+sourceTf+"m",text_color=chart.fg_color)
+    table.cell(audit,1,6,str.tostring(sourceCount),text_color=chart.fg_color)
+    table.cell(audit,2,6,na(firstSource)?"—":str.format_time(firstSource,"yyyy-MM-dd HH:mm",syminfo.timezone),text_color=chart.fg_color)
+    table.cell(audit,3,6,na(lastAccepted)?"—":str.format_time(lastAccepted,"yyyy-MM-dd HH:mm",syminfo.timezone),text_color=chart.fg_color)
+    table.cell(audit,4,6,"Empty: "+str.tostring(emptyBatches),text_color=chart.fg_color)
+    table.cell(audit,5,6,"Invalid: "+str.tostring(invalidBatches),text_color=chart.fg_color)
+    table.cell(audit,6,6,supported?"Observed only":"Incompatible chart",text_color=chart.fg_color)
+    table.cell(audit,0,7,"Session: "+syminfo.session,text_color=chart.fg_color)
+    table.cell(audit,2,7,"Compare at common confirmed cutoff",text_color=chart.fg_color)
+    table.cell(audit,6,7,"Coverage not certified",text_color=chart.fg_color)
+    int qcChecks = f_sourceTests()
+    table.cell(audit,0,8,"QC "+str.tostring(qcChecks)+"/9",text_color=qcChecks==9?color.green:color.red)
+    table.cell(audit,1,8,"Malformed: "+str.tostring(malformedCount),text_color=chart.fg_color)
+    table.cell(audit,2,8,"Gaps (incl. closures): "+str.tostring(sourceGaps),text_color=chart.fg_color)
+    table.cell(audit,3,8,syminfo.type=="forex"?(alpha==0?"Time only":"Feed volume proxy"):syminfo.type=="futures"?"Feed roll policy":"Feed volume",text_color=chart.fg_color)
+    table.cell(audit,4,8,faultTest?"TEST MODE":"Normal mode",text_color=faultTest?color.orange:chart.fg_color)
+    table.cell(audit,5,8,"Injected: "+str.tostring(injectedCount),text_color=chart.fg_color)
+    table.cell(audit,6,8,syminfo.type=="futures"?"Rolls not auto-certified":"Observed only",text_color=chart.fg_color)
+    table.cell(audit,0,9,"Focus QC",text_color=chart.fg_color)
+    table.cell(audit,1,9,"Q/R: "+str.tostring(array.get(quarantineQC,0))+"/"+str.tostring(array.get(quarantineQC,1)),text_color=chart.fg_color)
+    table.cell(audit,2,9,"Postcondition errors: "+str.tostring(array.get(quarantineQC,2)),text_color=array.get(quarantineQC,2)==0?color.green:color.red)
+    table.cell(audit,3,9,"Overlapping snapshots: "+str.tostring(overlapSnapshots),text_color=chart.fg_color)
+    table.cell(audit,4,9,"Weight errors: "+str.tostring(overlapErrors),text_color=overlapErrors==0?color.green:color.red)
+    table.cell(audit,6,9,"Zero cases ≠ pass",text_color=chart.fg_color)
+
+if barstate.islast and faultTest
+    table.cell(panel,0,0,"TEST MODE — alerts disabled",text_color=color.orange,bgcolor=diagBg)
