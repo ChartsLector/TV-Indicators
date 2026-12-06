@@ -1,0 +1,902 @@
+// This indicator is inspired by LuxAlgo’s individual indicators:
+// https://www.tradingview.com/script/5WlzalhD-Temporal-Volume-Profile-3D-LuxAlgo
+// https://www.tradingview.com/script/rJJu2iQh-Predictive-Monte-Carlo-Engine-LuxAlgo/
+// SPECTRA-MC is an experimental quantitative research indicator, not a deterministic trading-signal generator; historical validation does not guarantee future predictive performance.
+// It extends beyond LuxAlgo’s individual indicators by integrating the following distinctive features:
+
+// - **Temporal Learning:** Compares historical market-state trajectories rather than isolated market conditions.
+// - **Root–Residual Decomposition:** Separates SPY-driven market dynamics from asset-specific returns.
+// - **Gaussian Kernel Regression:** Assigns statistical weights to historically analogous market conditions.
+// - **Volume Distribution Geometry:** Extracts Shannon entropy, POC migration, and Wasserstein distance from temporal volume profiles.
+// - **Macro-Financial Conditioning:** Incorporates intermarket volatility, interest rates, and financial stress indicators.
+// - **Conditional Monte Carlo:** Preserves historical temporal dependencies instead of independently sampling price fluctuations.
+// - **Multihorizon Forecasting:** Generates consistent probabilistic forecasts over 21, 42, and 63 trading sessions.
+// - **Statistical Reliability:** Evaluates effective sample size and historical analogue availability.
+// - **Historical Validation:** Measures MAE, RMSE, Spearman correlation, Brier score, directional accuracy, and prediction interval coverage against reference benchmarks.
+// - **Unified Visualization:** Combines 3D temporal volume landscapes, heatmaps, Monte Carlo trajectories, and probabilistic dashboards using the Viridis color spectrum.
+
+// It's provided with 4 main tables:
+// Forecast Dashboard: Displays 21-, 42-, and 63-session forecasts, probabilities, and historical validation metrics.
+// Forecasted Candle: Displays the projected next-session price movement and uncertainty range.
+// 3D Terrain Legend: Explains volume concentration, POC migration, and Viridis color intensity.
+// Volume Heatmap: Displays temporal volume distribution. All four tables can be independently repositioned between panels under Settings → Inputs → Table placement.
+
+// Intended Application: Designed primarily for ETFs and equity-market indices on the daily timeframe, emphasizing intermediate-term probabilistic forecasting.
+// Forecast Interpretation: The 50% and 90% prediction bands represent conditional empirical distributions rather than deterministic price targets or guaranteed support and resistance levels.
+// Temporal Methodology: Historical analogues are selected through market-state trajectory similarity, preserving temporal dependencies and market–asset relationships.
+// Adaptive Market Regimes: Incorporates evolving momentum, volatility, volume distributions, and macro-financial conditions rather than assuming stationary market behavior.
+// Viridis Visualization: Employs the perceptually uniform Viridis color spectrum to distinguish volume concentration, temporal evolution, and simulated return distributions.
+// Customization: Provides adjustable historical lookback, kernel bandwidth, simulation count, macro-financial variables, camera perspective, and independent table placement.
+// Limitations: Forecast reliability depends on historical analogue availability, data quality, and market-regime stability; historical similarity does not guarantee future recurrence.
+
+// Disclaimer: This indicator is for educational purposes only and is not financial advice.
+//             Trading involves risk; use it at your own discretion and responsibility.
+
+//@version=6
+indicator("Sequential Probabilistic Excess-return Conditioning through Temporal Regime Analysis and Monte Carlo", "SPECTRA-MC", overlay=false, max_bars_back=3000, max_polylines_count=100, max_boxes_count=100, max_lines_count=100, max_labels_count=30, dynamic_requests=true)
+
+const int H = 63
+const int B = 16
+const int SL = 7
+const int MS_DAY = 86400000
+plot(float(na), title="Engine output", display=display.none)
+string rootSymbol = input.symbol("AMEX:SPY", "Market root", group="Data")
+bool useMacro = input.bool(false, "Include macro features (strict availability)", group="Data")
+string vixSymbol = input.symbol("CBOE:VIX", "VIX", group="Data")
+string moveSymbol = input.symbol("TVC:MOVE", "MOVE", group="Data")
+string dxySymbol = input.symbol("TVC:DXY", "DXY", group="Data")
+string y10Symbol = input.symbol("TVC:US10Y", "US10Y", group="Data")
+string SkewSymbol = input.symbol("SKEW", "SKEW", group="Data")
+string vvixSymbol = input.symbol("VVIX", "VVIX", group="Data")
+string engine = input.string("Temporal kernel", "Scenario weighting", options=["Temporal kernel", "Current-state kernel", "Uniform"], group="Model", tooltip="Uniform disables both feature similarity and temporal decay.")
+bool useVolume = input.bool(true, "Use temporal volume geometry", group="Model")
+int lookbackN = input.int(1000, "Historical origin lookback", minval=250, maxval=1800, group="Model")
+int stride = input.int(5, "Analogue spacing (sessions)", minval=2, maxval=15, group="Model")
+float bandwidth = input.float(1.0, "Kernel bandwidth", minval=0.2, maxval=4, step=0.1, group="Model")
+float halfLife = input.float(750, "Age half-life (sessions; 0 = off)", minval=0, group="Model")
+float rootKeep = input.float(0.5, "Root mean retention", minval=0, maxval=1, step=0.1, group="Model")
+float residualKeep = input.float(0.5, "Residual mean retention", minval=0, maxval=1, step=0.1, group="Model")
+float minEss = input.float(12, "Minimum weighted ESS", minval=2, group="Support")
+float minEpisodes = input.float(3, "Minimum effective 63-session groups", minval=1, group="Support")
+float maxDist = input.float(2.0, "Maximum nearest RMS distance", minval=0.2, group="Support")
+int nPaths = input.int(120, "Simulated paths", minval=80, maxval=200, group="Simulation")
+int seed = input.int(12345, "Seed", minval=1, maxval=1000000, group="Simulation")
+int showPaths = input.int(40, "Visible Monte Carlo paths", minval=0, maxval=42, group="Monte Carlo visuals")
+int displayH = input.int(63, "Chart projection horizon (sessions)", options=[21,42,63], group="Monte Carlo visuals")
+int pathAlpha = input.int(66, "Path transparency", minval=0, maxval=100, group="Monte Carlo visuals")
+bool showBands = input.bool(true, "50% and 90% quantile envelopes", group="Monte Carlo visuals")
+bool showExtremes = input.bool(true, "Sample-extrema envelope (not a prediction interval)", group="Monte Carlo visuals")
+bool showLevels = input.bool(true, "Gradient Max / R1 / S1 / Min zones", group="Monte Carlo visuals")
+bool showCandle = input.bool(true, "Next-session scenario candle", group="Monte Carlo visuals")
+bool showDash = input.bool(true, "Forecast and validation dashboard", group="Monte Carlo visuals")
+bool showTerrain = input.bool(true, "Show 3D terrain", group="Temporal volume 3D")
+int vpLookback = input.int(250, "Terrain lookback (bars)", minval=50, maxval=500, group="Temporal volume 3D")
+int vpBins = input.int(45, "Terrain price bins", minval=16, maxval=64, group="Temporal volume 3D")
+int vpSlices = input.int(25, "Terrain time slices", minval=5, maxval=25, group="Temporal volume 3D")
+int vpSmooth = input.int(3, "Price-axis smoothing radius", minval=0, maxval=5, group="Temporal volume 3D")
+int vpTimeSmooth = input.int(2, "Visual time-axis smoothing radius", minval=0, maxval=3, group="Temporal volume 3D")
+float vpYaw = input.float(35.0, "Yaw (degrees)", minval=10, maxval=70, group="Temporal volume 3D")
+float vpPitch = input.float(28.0, "Pitch (degrees)", minval=10, maxval=70, group="Temporal volume 3D")
+int vpWidth = input.int(180, "Price-axis width (chart bars)", minval=30, maxval=240, group="Temporal volume 3D")
+int vpDepth = input.int(85, "Time-axis depth (chart bars)", minval=10, maxval=100, group="Temporal volume 3D")
+float vpHeight = input.float(28.0, "Peak height", minval=5, maxval=100, group="Temporal volume 3D")
+int vpOffset = input.int(0, "Horizontal shift (chart bars)", minval=-150, maxval=150, group="Temporal volume 3D")
+bool vpFill = input.bool(true, "Opaque mountain faces", group="Temporal volume 3D")
+bool vpPOC = input.bool(true, "POC ridge", group="Temporal volume 3D")
+bool vpTrack = input.bool(true, "Current-price reference", group="Temporal volume 3D")
+float vpPeak = input.float(75.0, "Local peak warning (%)", minval=1, maxval=100, group="Temporal volume 3D")
+bool showHeat = input.bool(false, "Also show model's 9-slice heatmap", group="Temporal volume 3D")
+// Each table has an independent pane and one of nine native TradingView anchors.
+// Select distinct anchors for visible tables in the same pane.
+string dashPane = input.string("Main chart", "Forecast dashboard — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="dash")
+string dashPosition = input.string(position.bottom_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="dash")
+string candlePane = input.string("Main chart", "Next-session candle — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="candle")
+string candlePosition = input.string(position.top_right, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="candle")
+string vpInfoPane = input.string("Indicator pane", "3D terrain legend — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="vpInfo")
+string vpInfoPosition = input.string(position.top_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="vpInfo")
+string heatPane = input.string("Indicator pane", "Volume heatmap — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="heat")
+string heatPosition = input.string(position.bottom_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="heat")
+bool validate = input.bool(true, "Historical causal scoring", group="Validation")
+int evalWindow = input.int(1260, "Historical scoring window (bars)", minval=300, maxval=3000, group="Validation")
+int evalStep = input.int(21, "Forecast origin spacing (bars)", minval=7, maxval=63, group="Validation")
+const color V0 = #440154
+const color V1 = #482878
+const color V2 = #3E4989
+const color V3 = #31688E
+const color V4 = #26828E
+const color V5 = #1F9E89
+const color V6 = #35B779
+const color V7 = #6DCD59
+const color V8 = #B4DE2C
+const color V9 = #FDE725
+const color BG = #241536
+const color FG = #F0F2E9
+
+var array<color> viridis = array.from(V0,V1,V2,V3,V4,V5,V6,V7,V8,V9)
+f_color(float v) =>
+    float u = math.max(0.0, math.min(1.0, v)) * 9.0
+    int k = int(math.floor(u))
+    color.from_gradient(u-k, 0, 1, array.get(viridis,k), array.get(viridis,math.min(k+1,9)))
+f_sq(float a, float b) =>
+    math.pow(a-b,2)
+f_z(float x) =>
+    float m = ta.sma(x,126)
+    float s = ta.stdev(x,126)
+    na(x) or na(m) or na(s) ? na : math.max(-5.0,math.min(5.0,(x-m)/math.max(s,1e-8)))
+f_pct(float x) =>
+    na(x) ? "—" : str.tostring(x*100,"#.##")+"%"
+f_num(float x) =>
+    na(x) ? "—" : str.tostring(x,"#.##")
+f_macro(string sym) =>
+    // Prior completed daily observation; no same-day cross-market close assumption.
+    float result = na
+    if useMacro
+        [p, ts] = request.security(sym,"1D",[close[1],time_close[1]],gaps=barmerge.gaps_off,lookahead=barmerge.lookahead_on,ignore_invalid_symbol=true)
+        result := not na(ts) and time_close >= ts and time_close-ts <= 7*MS_DAY ? p : na
+    result
+
+bool dailyOK = timeframe.isdaily and timeframe.multiplier == 1 and chart.is_standard
+[rootPx, rootTs, rootPrevTs] = request.security(rootSymbol,"1D",[close,time_close,time_close[1]],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off,ignore_invalid_symbol=true)
+// Matching closes and consecutive chart/root sessions are required. A gap in either feed invalidates the window.
+bool aligned = not na(rootPx) and not na(rootPx[1]) and rootPx>0 and rootPx[1]>0 and close>0 and close[1]>0 and rootTs==time_close and rootTs[1]==time_close[1] and rootPrevTs==time_close[1]
+float bad = ta.cum(aligned ? 0.0 : 1.0)
+float rootR = aligned ? math.log(rootPx/rootPx[1]) : na
+float assetR = close>0 and close[1]>0 ? math.log(close/close[1]) : na
+float residualR = aligned ? assetR-rootR : na
+float rv = ta.stdev(rootR,21)
+float av = ta.stdev(assetR,21)
+float resVol = ta.stdev(residualR,21)
+float rootM21 = math.log(rootPx/rootPx[21])
+float rootM63 = math.log(rootPx/rootPx[63])
+float resM21 = math.log(close/close[21])-rootM21
+float vix = f_macro(vixSymbol)
+float move = f_macro(moveSymbol)
+float dxy = f_macro(dxySymbol)
+float y10 = f_macro(y10Symbol)
+float y20 = f_macro(SkewSymbol)
+float y30 = f_macro(vvixSymbol)
+float mv = f_z(math.log(move))-f_z(math.log(vix))
+float stress = f_z(math.log(vix))
+float dollar = f_z(math.log(dxy/dxy[21]))
+float rates = f_z(y10-y10[21])
+float curve = f_z((y30+y20)*0.5-y10)
+// A volume-at-price approximation: uniform density in log(high/low) within each bar.
+// All slices at an origin use the same fixed standardized grid [-4,4]; tails enter edge bins.
+f_profile(int start, int count, float origin, float priceScale) =>
+    array<float> hist = array.new_float(B,0.0)
+    float total = 0.0
+    bool valid = not na(origin) and origin>0 and not na(priceScale) and priceScale>0
+    for j = start to start+count-1
+        float v = volume[j]
+        float l = low[j]>0 and valid ? math.log(low[j]/origin)/priceScale : na
+        float h = high[j]>0 and valid ? math.log(high[j]/origin)/priceScale : na
+        if na(v) or v<0 or na(l) or na(h) or h<l
+            valid := false
+        else
+            int a = int(math.max(0,math.min(B-1,math.floor((l+4.0)*B/8.0))))
+            int b = int(math.max(0,math.min(B-1,math.floor((h+4.0)*B/8.0))))
+            if h-l<1e-10
+                array.set(hist,a,array.get(hist,a)+v)
+            else
+                for k = a to b
+                    float left = k==0 ? l : -4.0+8.0*k/B
+                    float right = k==B-1 ? h : -4.0+8.0*(k+1)/B
+                    float mass = v*math.max(0.0,math.min(h,right)-math.max(l,left))/(h-l)
+                    array.set(hist,k,array.get(hist,k)+mass)
+            total += v
+    if valid and total>0
+        for k = 0 to B-1
+            array.set(hist,k,array.get(hist,k)/total)
+    else
+        array.fill(hist,na)
+    hist
+
+float priceScale = math.max(av*math.sqrt(14.0),0.005)
+float centroid = na
+float entropy = na
+float transport = na
+float pocShift = na
+if useVolume and dailyOK and bar_index>=42 and last_bar_index-bar_index<=(validate ? evalWindow : 0)+lookbackN+300 and not na(priceScale) and close>0
+    array<float> p = f_profile(0,SL,close,priceScale)
+    array<float> q = f_profile(SL,SL,close,priceScale)
+    if not na(array.get(p,0)) and not na(array.get(q,0))
+        float c = 0.0
+        float e = 0.0
+        float w = 0.0
+        float cp = 0.0
+        float cq = 0.0
+        for k = 0 to B-1
+            float pk = array.get(p,k)
+            float qk = array.get(q,k)
+            c += (-4.0+8.0*(k+0.5)/B)*pk
+            e -= pk>0 ? pk*math.log(pk) : 0.0
+            cp += pk
+            cq += qk
+            w += math.abs(cp-cq)*8.0/B
+        centroid := c
+        entropy := e/math.log(B)
+        transport := w
+        pocShift := (array.indexof(p,array.max(p))-array.indexof(q,array.max(q)))*8.0/B
+float z1 = f_z(rootM21)
+float z2 = f_z(rootM63)
+float z3 = f_z(math.log(math.max(rv,1e-8)))
+float z4 = f_z(resM21)
+float z5 = f_z(math.log(math.max(resVol,1e-8)))
+float z6 = f_z(centroid)
+float z7 = f_z(entropy)
+float z8 = f_z(transport)
+float z9 = f_z(pocShift)
+float histDrift = ta.sma(assetR,63)
+bool coreOK = dailyOK and bar_index>126 and aligned and bad-bad[63]==0 and not na(z1+z2+z3+z4+z5)
+bool stateOK = coreOK and (not useVolume or not na(z6+z7+z8+z9)) and (not useMacro or not na(stress+mv+dollar+rates+curve))
+
+// Explicit confirmed-bar price buffers. Keep history indexed by chart sessions,
+// including missing observations (na), rather than compressing away gaps.
+var array<float> pxAsset = array.new_float()
+var array<float> pxRoot = array.new_float()
+var array<float> pxOpen = array.new_float()
+var array<float> pxHigh = array.new_float()
+var array<float> pxLow = array.new_float()
+if barstate.isconfirmed
+    array.push(pxAsset, close)
+    array.push(pxRoot, rootTs==time_close ? rootPx : na)
+    array.push(pxOpen, open)
+    array.push(pxHigh, high)
+    array.push(pxLow, low)
+    if array.size(pxAsset)>lookbackN+H+32
+        array.shift(pxAsset)
+        array.shift(pxRoot)
+        array.shift(pxOpen)
+        array.shift(pxHigh)
+        array.shift(pxLow)
+f_px(array<float> prices, int offset) =>
+    int ix = array.size(prices)-1-offset
+    ix>=0 and ix<array.size(prices) ? array.get(prices,ix) : na
+f_logRatio(array<float> prices, int off, int k) =>
+    float a = f_px(prices,off)
+    float b = f_px(prices,off-k)
+    not na(a+b) and a>0 and b>0 ? math.log(b/a) : na
+f_pathValid(int off) =>
+    bool ok = not na(f_px(pxRoot,off)+f_px(pxAsset,off)) and f_px(pxRoot,off)>0 and f_px(pxAsset,off)>0
+    if ok
+        for k = 1 to H
+            float a = f_px(pxAsset,off-k)
+            float r = f_px(pxRoot,off-k)
+            if na(a+r) or a<=0 or r<=0
+                ok := false
+                break
+    ok
+
+// An analogue is its origin, never its outcome. The complete following 63 sessions
+// must already be observed. Entire paired trajectories preserve within-path chronology.
+f_select() =>
+    array<int> candidates = array.new_int()
+    array<float> logw = array.new_float()
+    array<float> groups = array.new_float(int(math.ceil(float(lookbackN)/H))+2,0.0)
+    float nearest = na
+    float bestLog = na
+    if (engine=="Uniform" ? coreOK : stateOK)
+        for off = H to lookbackN by stride
+            if bar_index>=off+21 and (engine=="Uniform" ? coreOK[off] : stateOK[off]) and bad[off-H]-bad[off]==0
+                float dist = 0.0
+                float mass = 0.0
+                bool ok = true
+                int lagCount = engine=="Temporal kernel" ? 4 : 1
+                for l = 0 to lagCount-1
+                    int lag = l==0 ? 0 : l==1 ? 5 : l==2 ? 10 : 21
+                    float lw = l==0 ? 1.0 : l==1 ? 0.8 : l==2 ? 0.6 : 0.4
+                    int ix = off+lag
+                    if engine=="Uniform"
+                        mass += lw
+                    else if not stateOK[lag] or not stateOK[ix]
+                        ok := false
+                    else
+                        float d = f_sq(z1[lag],z1[ix])+f_sq(z2[lag],z2[ix])+f_sq(z3[lag],z3[ix])+f_sq(z4[lag],z4[ix])+f_sq(z5[lag],z5[ix])
+                        int dim = 5
+                        if useVolume
+                            d += f_sq(z6[lag],z6[ix])+f_sq(z7[lag],z7[ix])+f_sq(z8[lag],z8[ix])+f_sq(z9[lag],z9[ix])
+                            dim += 4
+                        if useMacro
+                            d += f_sq(stress[lag],stress[ix])+f_sq(mv[lag],mv[ix])+f_sq(dollar[lag],dollar[ix])+f_sq(rates[lag],rates[ix])+f_sq(curve[lag],curve[ix])
+                            dim += 5
+                        dist += lw*d/dim
+                        mass += lw
+                if ok and mass>0 and f_pathValid(off)
+                    float d2 = dist/mass
+                    float logWeight = engine=="Uniform" ? 0.0 : -0.5*d2/(bandwidth*bandwidth)-(halfLife>0 ? math.log(2.0)*(off-H)/halfLife : 0.0)
+                    array.push(candidates,off)
+                    array.push(logw,logWeight)
+                    if engine!="Uniform"
+                        nearest := na(nearest) ? math.sqrt(d2) : math.min(nearest,math.sqrt(d2))
+                    bestLog := na(bestLog) ? logWeight : math.max(bestLog,logWeight)
+    int n = array.size(candidates)
+    array<int> draws = array.new_int()
+    float ess = na
+    float episodes = na
+    if n>0
+        array<float> cdf = array.new_float()
+        float sumw = 0.0
+        float sumsq = 0.0
+        for j = 0 to n-1
+            float w = math.exp(array.get(logw,j)-bestLog)
+            sumw += w
+            sumsq += w*w
+            array.push(cdf,sumw)
+            int g = int(math.floor(float(array.get(candidates,j)-H)/H))
+            array.set(groups,g,array.get(groups,g)+w)
+        ess := sumw*sumw/sumsq
+        float groupSq = 0.0
+        for w in groups
+            groupSq += w*w
+        episodes := sumw*sumw/groupSq
+        bool support = ess>=minEss and episodes>=minEpisodes and (engine=="Uniform" or nearest<=maxDist)
+        if support
+            // Stratified inverse-CDF Monte Carlo, deterministic Park-Miller PRNG.
+            int rng = int((time+seed)%2147483646)+1
+            int j = 0
+            for m = 0 to nPaths-1
+                rng := (rng*16807)%2147483647
+                float u = (m+float(rng)/2147483647.0)/nPaths*sumw
+                while j<n-1 and array.get(cdf,j)<u
+                    j += 1
+                array.push(draws,array.get(candidates,j))
+    [draws,n,ess,episodes,nearest]
+
+f_quant(array<float> sorted, float p) =>
+    int n = array.size(sorted)
+    float x = (n-1)*p
+    int a = int(math.floor(x))
+    int b = int(math.ceil(x))
+    array.get(sorted,a)+(x-a)*(array.get(sorted,b)-array.get(sorted,a))
+
+// Each horizon uses paired root/residual cumulative log returns. Mean shrinkage is
+// a deterministic location shift, not an independent resampling of residuals.
+f_endpoint(array<int> draws, int k) =>
+    float mr = 0.0
+    float me = 0.0
+    int n = array.size(draws)
+    array<float> values = array.new_float()
+    array<float> result = array.new_float(13,na)
+    bool ok = n>0
+    if ok
+        for j = 0 to n-1
+            int off = array.get(draws,j)
+            float r = f_logRatio(pxRoot,off,k)
+            float a = f_logRatio(pxAsset,off,k)
+            if na(r+a)
+                ok := false
+                break
+            mr += r
+            me += a-r
+            array.push(values,a)
+    if ok
+        mr /= n
+        me /= n
+        float shift = (rootKeep-1.0)*mr+(residualKeep-1.0)*me
+        float sumPrice = 0.0
+        int positive = 0
+        for j = 0 to n-1
+            float x = array.get(values,j)+shift
+            array.set(values,j,x)
+            sumPrice += math.exp(x)
+            positive += x>0 ? 1 : 0
+        array.sort(values,order.ascending)
+        result := array.from(rootKeep*mr+residualKeep*me,f_quant(values,0.5),f_quant(values,0.05),f_quant(values,0.95),float(positive)/n,f_quant(values,0.25),f_quant(values,0.75),sumPrice/n,shift,rootKeep*mr,residualKeep*me,array.get(values,0),array.get(values,n-1))
+    result
+
+f_endpointOK(array<float> values) =>
+    bool ok = array.size(values)==13
+    if ok
+        for j = 0 to 12
+            if na(array.get(values,j))
+                ok := false
+                break
+    ok and array.get(values,7)>0 and array.get(values,4)>=0 and array.get(values,4)<=1
+
+// Score slots: n, abs error, squared error, ZERO abs error, drift abs error,
+// Brier, interval hits, sign hits, attempted.
+const int SN = 9
+var array<float> s21 = array.new_float(SN, 0.0)
+var array<float> s42 = array.new_float(SN, 0.0)
+var array<float> s63 = array.new_float(SN, 0.0)
+var array<float> predHist21 = array.new_float()
+var array<float> predHist42 = array.new_float()
+var array<float> predHist63 = array.new_float()
+var array<float> actualHist21 = array.new_float()
+var array<float> actualHist42 = array.new_float()
+var array<float> actualHist63 = array.new_float()
+f_addSlot(array<float> sc, int slot, float value) =>
+    array.set(sc, slot, array.get(sc, slot)+value)
+f_addScore(array<float> sc, array<float> preds, array<float> actuals, float realized, float pred, float lo, float hi, float prob, float base, bool attempted) =>
+    if attempted
+        f_addSlot(sc,8,1.0)
+        if not na(realized+pred+lo+hi+prob+base)
+            f_addSlot(sc,0,1.0)
+            array.push(preds,pred)
+            array.push(actuals,realized)
+            f_addSlot(sc,1,math.abs(realized-pred))
+            f_addSlot(sc,2,math.pow(realized-pred,2))
+            f_addSlot(sc,3,math.abs(realized))
+            f_addSlot(sc,4,math.abs(realized-base))
+            f_addSlot(sc,5,math.pow(prob-(realized>0 ? 1.0 : 0.0),2))
+            f_addSlot(sc,6,realized>=lo and realized<=hi ? 1.0 : 0.0)
+            f_addSlot(sc,7,math.sign(pred)==math.sign(realized) ? 1.0 : 0.0)
+    array.get(sc,0)
+float med21 = na
+float lo21 = na
+float hi21 = na
+float pr21 = na
+float base21 = na
+float med42 = na
+float lo42 = na
+float hi42 = na
+float pr42 = na
+float base42 = na
+float med63 = na
+float lo63 = na
+float hi63 = na
+float pr63 = na
+float base63 = na
+// Historical scoring uses chart-loaded origin spacing and a recent evaluation window;
+// overlapping horizons are descriptive, not independent significance tests.
+bool scheduled = dailyOK and validate and bar_index%evalStep==0 and last_bar_index-bar_index<=evalWindow
+bool render = barstate.islastconfirmedhistory or (barstate.islast and barstate.isconfirmed)
+var table dash = if dashPane == "Main chart"
+    table.new(dashPosition,4,19,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=true)
+else
+    table.new(dashPosition,4,19,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=false)
+var table heat = if heatPane == "Main chart"
+    table.new(heatPosition,B+1,10,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=true)
+else
+    table.new(heatPosition,B+1,10,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=false)
+var table candle = if candlePane == "Main chart"
+    table.new(candlePosition,3,6,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=true)
+else
+    table.new(candlePosition,3,6,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=false)
+var table vpInfo = if vpInfoPane == "Main chart"
+    table.new(vpInfoPosition,2,3,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=true)
+else
+    table.new(vpInfoPosition,2,3,bgcolor=BG,frame_color=V4,frame_width=1,force_overlay=false)
+f_cell(table t,int c,int r,string txt,color bg,color fg) =>
+    table.cell(t,c,r,txt,bgcolor=bg,text_color=fg,text_size=size.small)
+// Rank correlation with midranks for ties. Computed only for dashboard rendering.
+f_rank(array<float> x) =>
+    int n = array.size(x)
+    array<float> ranks = array.new_float(n,0.0)
+    array<int> ix = array.sort_indices(x,order.ascending)
+    int a = 0
+    while a<n
+        int b = a
+        while b<n-1 and array.get(x,array.get(ix,b+1))==array.get(x,array.get(ix,a))
+            b += 1
+        float rank = (a+b)*0.5+1
+        for j = a to b
+            array.set(ranks,array.get(ix,j),rank)
+        a := b+1
+    ranks
+f_spearman(array<float> x,array<float> y) =>
+    float result = na
+    int n = array.size(x)
+    if n>=3
+        array<float> rx = f_rank(x)
+        array<float> ry = f_rank(y)
+        float m = (n+1)*0.5
+        float cov = 0.0
+        float vx = 0.0
+        float vy = 0.0
+        for i = 0 to n-1
+            float dx = array.get(rx,i)-m
+            float dy = array.get(ry,i)-m
+            cov += dx*dy
+            vx += dx*dx
+            vy += dy*dy
+        if vx>0 and vy>0
+            result := cov/math.sqrt(vx*vy)
+    result
+f_score(table t,int c,array<float> sc,array<float> preds,array<float> actuals) =>
+    float n = array.get(sc,0)
+    float ae = array.get(sc,1)
+    float zero = array.get(sc,3)
+    float drift = array.get(sc,4)
+    f_cell(t,c,8,str.tostring(int(n))+"/"+str.tostring(int(array.get(sc,8))),BG,FG)
+    f_cell(t,c,9,n>0 ? f_pct(ae/n) : "—",BG,FG)
+    f_cell(t,c,10,zero>0 ? f_pct(1-ae/zero) : "—",BG,FG)
+    f_cell(t,c,11,drift>0 ? f_pct(1-ae/drift) : "—",BG,FG)
+    f_cell(t,c,12,n>0 ? f_num(array.get(sc,5)/n) : "—",BG,FG)
+    f_cell(t,c,13,n>0 ? f_pct(array.get(sc,6)/n) : "—",BG,FG)
+    f_cell(t,c,14,n>0 ? f_pct(array.get(sc,7)/n) : "—",BG,FG)
+    f_cell(t,c,15,n>0 ? f_pct(math.sqrt(array.get(sc,2)/n)) : "—",BG,FG)
+    f_cell(t,c,16,f_num(f_spearman(preds,actuals)),BG,FG)
+f_metrics(table t,int c,float m,float median,float lo,float hi,float prob) =>
+    f_cell(t,c,1,f_pct(m),V1,FG)
+    f_cell(t,c,2,f_pct(math.exp(median)-1),V2,FG)
+    f_cell(t,c,3,f_pct(prob),na(prob) ? BG : f_color(prob),prob>0.55 ? BG : FG)
+    f_cell(t,c,4,f_pct(math.exp(lo)-1),V1,FG)
+    f_cell(t,c,5,f_pct(math.exp(hi)-1),V5,FG)
+
+// All paths, envelopes and zones are generated from the same simulated ensemble.
+// The plotted zones are terminal distribution statistics, not proven support/resistance.
+f_zone(int origin, int horizon, float price, float halfWidth, color tint, string caption) =>
+    int pieces = 12
+    for q = 0 to pieces-1
+        int x0 = origin+int(math.floor(float(q)*horizon/pieces))
+        int x1 = origin+int(math.floor(float(q+1)*horizon/pieces))
+        int alpha = 42+int(48.0*q/(pieces-1))
+        box.new(x0,price+halfWidth,x1,price-halfWidth,xloc=xloc.bar_index,border_color=color.new(tint,91),bgcolor=color.new(tint,alpha),force_overlay=true)
+    label.new(origin+horizon,price,caption+"  "+str.tostring(price,format.mintick),xloc=xloc.bar_index,style=label.style_label_left,color=color.new(BG,100),textcolor=tint,size=size.small,force_overlay=true)
+
+// A one-session OHLC scenario uses the historical next bar of each selected analogue.
+// Apply the same next-session location shift to O/H/L/C. Componentwise medians preserve OHLC ordering.
+f_nextCandle(array<int> draws, float shift) =>
+    array<float> os = array.new_float()
+    array<float> hs = array.new_float()
+    array<float> ls = array.new_float()
+    array<float> cs = array.new_float()
+    for off in draws
+        float prev = f_px(pxAsset,off)
+        float o = f_px(pxOpen,off-1)
+        float h = f_px(pxHigh,off-1)
+        float l = f_px(pxLow,off-1)
+        float c = f_px(pxAsset,off-1)
+        if not na(o+h+l+c+prev) and prev>0 and l>0 and o>0 and h>=math.max(o,c) and l<=math.min(o,c)
+            float mult = close/prev*math.exp(shift)
+            array.push(os,o*mult)
+            array.push(hs,h*mult)
+            array.push(ls,l*mult)
+            array.push(cs,c*mult)
+    int n = array.size(cs)
+    float po = na
+    float ph = na
+    float pl = na
+    float pc = na
+    if n == array.size(draws) and n>0
+        array.sort(os,order.ascending)
+        array.sort(hs,order.ascending)
+        array.sort(ls,order.ascending)
+        array.sort(cs,order.ascending)
+        po := f_quant(os,0.5)
+        ph := f_quant(hs,0.5)
+        pl := f_quant(ls,0.5)
+        pc := f_quant(cs,0.5)
+    [po,ph,pl,pc]
+
+f_candlePanel(table t, array<int> draws, float shift) =>
+    [o,h,l,c] = f_nextCandle(draws,shift)
+    bool ok = not na(o+h+l+c)
+    color tint = ok and c>=o ? V8 : V2
+    f_cell(t,0,0,"Next session",V0,FG)
+    f_cell(t,1,0,"Median OHLC",V0,FG)
+    f_cell(t,2,0,"Scenario",V0,FG)
+    f_cell(t,0,1,"Open",BG,FG)
+    f_cell(t,0,2,"High",BG,FG)
+    f_cell(t,0,3,"Close",BG,FG)
+    f_cell(t,0,4,"Low",BG,FG)
+    f_cell(t,0,5,"Body",BG,FG)
+    f_cell(t,1,1,ok ? str.tostring(o,format.mintick) : "—",BG,FG)
+    f_cell(t,1,2,ok ? str.tostring(h,format.mintick) : "—",BG,FG)
+    f_cell(t,1,3,ok ? str.tostring(c,format.mintick) : "—",BG,FG)
+    f_cell(t,1,4,ok ? str.tostring(l,format.mintick) : "—",BG,FG)
+    f_cell(t,1,5,ok ? (c>=o ? "Up" : "Down") : "—",BG,tint)
+    float span = ok ? math.max(h-l,syminfo.mintick) : 1.0
+    int top = ok ? int(math.round(4*(h-math.max(o,c))/span)) : 0
+    int bottom = ok ? int(math.round(4*(h-math.min(o,c))/span)) : 0
+    for j = 0 to 4
+        string glyph = ok ? (j>=top and j<=bottom ? "██" : "│") : "—"
+        f_cell(t,2,j+1,glyph,BG,tint)
+
+// Visual-only terrain: actual price coordinates, not the forecasting model's fixed log grid.
+// Fresh matrix per render, overlap allocation conserves each bar's volume.
+// Visual-only symmetric smoothing; never used by the forecasting features.
+f_vpPoint(int origin, float x, float y, float z) =>
+    float yaw = vpYaw*math.pi/180.0
+    float pitch = vpPitch*math.pi/180.0
+    float xx = x*vpWidth
+    float yy = y*vpDepth
+    int bx = math.max(0,origin+int(math.round(xx*math.cos(yaw)-yy*math.sin(yaw))))
+    float projectedY = -(xx*math.sin(yaw)+yy*math.cos(yaw))*math.sin(pitch)+z*vpHeight
+    chart.point.from_index(bx,projectedY)
+
+f_terrain() =>
+    int barsPerSlice = int(math.floor(float(vpLookback)/vpSlices))
+    int n = barsPerSlice*vpSlices
+    bool ok = chart.is_standard and bar_index>=n and n>=vpSlices
+    float floorPx = na
+    float ceilPx = na
+    float total = 0.0
+    if ok
+        for j = 0 to n-1
+            float l = low[j]
+            float h = high[j]
+            float v = volume[j]
+            if na(l+h+v) or h<l or v<0
+                ok := false
+            else
+                floorPx := na(floorPx) ? l : math.min(floorPx,l)
+                ceilPx := na(ceilPx) ? h : math.max(ceilPx,h)
+                total += v
+    ok := ok and not na(floorPx+ceilPx) and ceilPx>floorPx and total>0
+    f_cell(vpInfo,0,0,"Temporal volume 3D",V0,FG)
+    f_cell(vpInfo,1,0,ok ? str.tostring(n)+" bars" : "Unavailable",V0,FG)
+    f_cell(vpInfo,0,1,"Oldest → newest",BG,FG)
+    f_cell(vpInfo,1,1,"Purple → yellow",BG,V9)
+    f_cell(vpInfo,0,2,"POC / price",BG,FG)
+    f_cell(vpInfo,1,2,ok ? "Volume estimate" : "Missing/flat data",BG,FG)
+    if ok
+        float stepPx = (ceilPx-floorPx)/vpBins
+        matrix<float> raw = matrix.new<float>(vpSlices,vpBins,0.0)
+        for j = 0 to n-1
+            int y = vpSlices-1-int(math.floor(float(j)/barsPerSlice))
+            float l = low[j]
+            float h = high[j]
+            float v = volume[j]
+            int a = int(math.max(0,math.min(vpBins-1,math.floor((l-floorPx)/stepPx))))
+            int b = int(math.max(0,math.min(vpBins-1,math.floor((h-floorPx)/stepPx))))
+            if h==l
+                matrix.set(raw,y,a,matrix.get(raw,y,a)+v)
+            else
+                for k = a to b
+                    float binL = floorPx+k*stepPx
+                    float binH = binL+stepPx
+                    float portion = math.max(0.0,math.min(h,binH)-math.max(l,binL))/(h-l)
+                    matrix.set(raw,y,k,matrix.get(raw,y,k)+v*portion)
+        matrix<float> terrain = matrix.new<float>(vpSlices,vpBins,0.0)
+        float peak = 0.0
+        for y = 0 to vpSlices-1
+            for x = 0 to vpBins-1
+                float z = 0.0
+                float mass = 0.0
+                for yy = math.max(0,y-vpTimeSmooth) to math.min(vpSlices-1,y+vpTimeSmooth)
+                    for xx = math.max(0,x-vpSmooth) to math.min(vpBins-1,x+vpSmooth)
+                        float w = (vpTimeSmooth+1-math.abs(yy-y))*(vpSmooth+1-math.abs(xx-x))
+                        z += w*matrix.get(raw,yy,xx)
+                        mass += w
+                z /= mass
+                matrix.set(terrain,y,x,z)
+                peak := math.max(peak,z)
+        if peak>0
+            int anchor = math.max(0,bar_index-int(math.round(vpWidth*0.65))+vpOffset)
+            array<chart.point> base = array.from(f_vpPoint(anchor,0.0,0.0,0.0),f_vpPoint(anchor,1.0,0.0,0.0),f_vpPoint(anchor,1.0,1.0,0.0),f_vpPoint(anchor,0.0,1.0,0.0))
+            polyline.new(base,closed=true,xloc=xloc.bar_index,line_color=color.new(V4,65),fill_color=color.new(V2,94))
+            array<chart.point> pocs = array.new<chart.point>()
+            array<chart.point> tracker = array.new<chart.point>()
+            int priceBin = int(math.max(0,math.min(vpBins-1,math.floor((close-floorPx)/stepPx))))
+            float xRef = float(priceBin)/(vpBins-1)
+            float frontMax = 0.0
+            for y = 0 to vpSlices-1
+                float depth = float(y)/(vpSlices-1)
+                array<chart.point> ridge = array.new<chart.point>()
+                float rowPeak = -1.0
+                int rowPOC = 0
+                for x = 0 to vpBins-1
+                    float z = matrix.get(terrain,y,x)/peak
+                    array.push(ridge,f_vpPoint(anchor,float(x)/(vpBins-1),depth,z))
+                    if z>rowPeak
+                        rowPeak := z
+                        rowPOC := x
+                color shade = f_color(depth)
+                array.push(pocs,f_vpPoint(anchor,float(rowPOC)/(vpBins-1),depth,rowPeak+0.004))
+                array.push(tracker,f_vpPoint(anchor,xRef,depth,matrix.get(terrain,y,priceBin)/peak+0.003))
+                if y>0
+                    if vpPOC
+                        line.new(array.get(pocs,y-1),array.get(pocs,y),xloc=xloc.bar_index,color=V9,width=1)
+                    if vpTrack
+                        line.new(array.get(tracker,y-1),array.get(tracker,y),xloc=xloc.bar_index,color=V5,style=line.style_dashed,width=1)
+                if vpFill
+                    array<chart.point> face = array.copy(ridge)
+                    array.push(face,f_vpPoint(anchor,1.0,depth,0.0))
+                    array.push(face,f_vpPoint(anchor,0.0,depth,0.0))
+                    polyline.new(face,closed=true,xloc=xloc.bar_index,line_color=color.new(shade,100),fill_color=chart.bg_color)
+                polyline.new(ridge,xloc=xloc.bar_index,line_color=shade,line_width=2)
+                if y==vpSlices-1
+                    frontMax := rowPeak
+            float frontZ = matrix.get(terrain,vpSlices-1,priceBin)/peak
+            bool nearPeak = frontMax>0 and frontZ/frontMax*100>=vpPeak
+            color trackColor = nearPeak ? V9 : V5
+            if vpTrack
+                chart.point marker = array.get(tracker,vpSlices-1)
+                chart.point foot = f_vpPoint(anchor,xRef,1.0,0.0)
+                line.new(foot,marker,xloc=xloc.bar_index,color=trackColor,style=line.style_dashed)
+                label.new(marker,"◆ "+str.tostring(close,format.mintick),xloc=xloc.bar_index,style=label.style_label_left,color=color.new(BG,100),textcolor=trackColor,size=size.small)
+            label.new(f_vpPoint(anchor,0.0,1.0,0.0),str.tostring(floorPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.new(BG,100),textcolor=FG,size=size.small)
+            label.new(f_vpPoint(anchor,1.0,1.0,0.0),str.tostring(ceilPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.new(BG,100),textcolor=FG,size=size.small)
+            f_cell(vpInfo,1,2,nearPeak ? "At local peak" : "Outside peak",BG,trackColor)
+    ok
+
+if barstate.isconfirmed
+    if bar_index>=H
+        // Do not score an outcome across a missing chart/root session.
+        float realized21 = bad-bad[21]==0 ? math.log(close/close[21]) : na
+        float realized42 = bad-bad[42]==0 ? math.log(close/close[42]) : na
+        float realized63 = bad-bad[63]==0 ? math.log(close/close[63]) : na
+        f_addScore(s21,predHist21,actualHist21,realized21,med21[21],lo21[21],hi21[21],pr21[21],base21[21],scheduled[21])
+        f_addScore(s42,predHist42,actualHist42,realized42,med42[42],lo42[42],hi42[42],pr42[42],base42[42],scheduled[42])
+        f_addScore(s63,predHist63,actualHist63,realized63,med63[63],lo63[63],hi63[63],pr63[63],base63[63],scheduled[63])
+    if scheduled or render
+        [draws,n,ess,episodes,nearest] = f_select()
+        bool supported = array.size(draws)>0
+        array<float> ep21 = na
+        array<float> ep42 = na
+        array<float> ep63 = na
+        bool invalidOutcome = false
+        matrix<float> pathStats = matrix.new<float>(H,13,na)
+        if supported
+            ep21 := f_endpoint(draws,21)
+            ep42 := f_endpoint(draws,42)
+            ep63 := f_endpoint(draws,63)
+            supported := f_endpointOK(ep21) and f_endpointOK(ep42) and f_endpointOK(ep63)
+            if supported and render
+                for k = 1 to H
+                    array<float> e = k==21 ? ep21 : k==42 ? ep42 : k==63 ? ep63 : f_endpoint(draws,k)
+                    if not f_endpointOK(e)
+                        supported := false
+                        break
+                    for j = 0 to 12
+                        matrix.set(pathStats,k-1,j,array.get(e,j))
+            invalidOutcome := not supported
+        if supported
+            if scheduled
+                med21 := array.get(ep21,1)
+                lo21 := array.get(ep21,2)
+                hi21 := array.get(ep21,3)
+                pr21 := array.get(ep21,4)
+                base21 := 21*histDrift
+                med42 := array.get(ep42,1)
+                lo42 := array.get(ep42,2)
+                hi42 := array.get(ep42,3)
+                pr42 := array.get(ep42,4)
+                base42 := 42*histDrift
+                med63 := array.get(ep63,1)
+                lo63 := array.get(ep63,2)
+                hi63 := array.get(ep63,3)
+                pr63 := array.get(ep63,4)
+                base63 := 63*histDrift
+            if render
+                f_metrics(dash,1,array.get(ep21,7)-1,array.get(ep21,1),array.get(ep21,2),array.get(ep21,3),array.get(ep21,4))
+                f_cell(dash,1,17,f_pct(array.get(ep21,9)),BG,FG)
+                f_cell(dash,1,18,f_pct(array.get(ep21,10)),BG,FG)
+                f_metrics(dash,2,array.get(ep42,7)-1,array.get(ep42,1),array.get(ep42,2),array.get(ep42,3),array.get(ep42,4))
+                f_cell(dash,2,17,f_pct(array.get(ep42,9)),BG,FG)
+                f_cell(dash,2,18,f_pct(array.get(ep42,10)),BG,FG)
+                f_metrics(dash,3,array.get(ep63,7)-1,array.get(ep63,1),array.get(ep63,2),array.get(ep63,3),array.get(ep63,4))
+                f_cell(dash,3,17,f_pct(array.get(ep63,9)),BG,FG)
+                f_cell(dash,3,18,f_pct(array.get(ep63,10)),BG,FG)
+        if render
+            array<polyline> oldLines = array.copy(polyline.all)
+            for pl in oldLines
+                polyline.delete(pl)
+            array<box> oldBoxes = array.copy(box.all)
+            for bx in oldBoxes
+                box.delete(bx)
+            array<line> oldSegments = array.copy(line.all)
+            for ln in oldSegments
+                line.delete(ln)
+            array<label> oldLabels = array.copy(label.all)
+            for lb in oldLabels
+                label.delete(lb)
+            table.clear(candle,0,0,2,5)
+            if showTerrain
+                f_terrain()
+            else
+                table.clear(vpInfo,0,0,1,2)
+            f_cell(dash,0,0,"TKRMC 1.5",V0,FG)
+            f_cell(dash,1,0,"21D",V0,FG)
+            f_cell(dash,2,0,"42D",V0,FG)
+            f_cell(dash,3,0,"63D",V0,FG)
+            f_cell(dash,0,1,"Mean return",BG,FG)
+            f_cell(dash,0,2,"Median return",BG,FG)
+            f_cell(dash,0,3,"P(return > 0)",BG,FG)
+            f_cell(dash,0,4,"Q05",BG,FG)
+            f_cell(dash,0,5,"Q95",BG,FG)
+            f_cell(dash,0,6,"Analogue support",BG,FG)
+            f_cell(dash,1,6,"N "+str.tostring(n),BG,FG)
+            f_cell(dash,2,6,"ESS "+f_num(ess),BG,FG)
+            f_cell(dash,3,6,"Groups "+f_num(episodes),BG,FG)
+            f_cell(dash,0,7,not dailyOK ? "Use standard 1D" : not (engine=="Uniform" ? coreOK : stateOK) ? "Data/warmup missing" : supported ? "Research forecast" : invalidOutcome ? "Invalid outcome" : "ABSTAIN",supported ? V4 : V0,FG)
+            f_cell(dash,1,7,"Dist "+f_num(nearest),BG,FG)
+            f_cell(dash,2,7,useMacro ? "Macro ON" : "Macro OFF",BG,FG)
+            f_cell(dash,3,7,useVolume ? "Volume ON" : "Volume OFF",BG,FG)
+            f_cell(dash,0,8,"Scored / attempted",BG,FG)
+            f_cell(dash,0,9,"Log MAE (supported)",BG,FG)
+            f_cell(dash,0,10,"Gain vs ZERO (paired)",BG,FG)
+            f_cell(dash,0,11,"Gain vs drift (paired)",BG,FG)
+            f_cell(dash,0,12,"Brier score",BG,FG)
+            f_cell(dash,0,13,"90% coverage",BG,FG)
+            f_cell(dash,0,14,"Sign accuracy",BG,FG)
+            f_cell(dash,0,15,"Log RMSE",BG,FG)
+            f_cell(dash,0,16,"Spearman",BG,FG)
+            f_cell(dash,0,17,"Root mean log R",BG,FG)
+            f_cell(dash,0,18,"Residual mean log R",BG,FG)
+            f_score(dash,1,s21,predHist21,actualHist21)
+            f_score(dash,2,s42,predHist42,actualHist42)
+            f_score(dash,3,s63,predHist63,actualHist63)
+            if not supported
+                for c = 1 to 3
+                    for r = 1 to 5
+                        f_cell(dash,c,r,"—",BG,FG)
+                    f_cell(dash,c,17,"—",BG,FG)
+                    f_cell(dash,c,18,"—",BG,FG)
+            else
+                array<chart.point> extremeHi = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> extremeLo = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> outerHi = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> outerLo = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> innerHi = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> innerLo = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> meanPts = array.from(chart.point.from_index(bar_index,close))
+                array<chart.point> medianPts = array.from(chart.point.from_index(bar_index,close))
+                array<float> shifts = array.new_float(displayH+1,0.0)
+                array<float> terminalStats = ep63
+                if displayH==21
+                    terminalStats := ep21
+                else if displayH==42
+                    terminalStats := ep42
+                for k = 1 to displayH
+                    array<float> endpoint = matrix.row(pathStats,k-1)
+                    float md = array.get(endpoint,1)
+                    float ll = array.get(endpoint,2)
+                    float hh = array.get(endpoint,3)
+                    float ql = array.get(endpoint,5)
+                    float qh = array.get(endpoint,6)
+                    float ep = array.get(endpoint,7)
+                    float sh = array.get(endpoint,8)
+                    array.set(shifts,k,sh)
+                    if showExtremes
+                        array.push(extremeHi,chart.point.from_index(bar_index+k,close*math.exp(array.get(endpoint,12))))
+                        array.unshift(extremeLo,chart.point.from_index(bar_index+k,close*math.exp(array.get(endpoint,11))))
+                    array.push(outerHi,chart.point.from_index(bar_index+k,close*math.exp(hh)))
+                    array.unshift(outerLo,chart.point.from_index(bar_index+k,close*math.exp(ll)))
+                    array.push(innerHi,chart.point.from_index(bar_index+k,close*math.exp(qh)))
+                    array.unshift(innerLo,chart.point.from_index(bar_index+k,close*math.exp(ql)))
+                    array.push(meanPts,chart.point.from_index(bar_index+k,close*ep))
+                    array.push(medianPts,chart.point.from_index(bar_index+k,close*math.exp(md)))
+                array.concat(outerHi,outerLo)
+                array.concat(innerHi,innerLo)
+                if showExtremes
+                    array.concat(extremeHi,extremeLo)
+                    polyline.new(extremeHi,closed=true,xloc=xloc.bar_index,line_color=color.new(V3,94),fill_color=color.new(V3,94),force_overlay=true)
+                if showBands
+                    polyline.new(outerHi,closed=true,xloc=xloc.bar_index,line_color=color.new(V2,65),fill_color=color.new(V2,86),force_overlay=true)
+                    polyline.new(innerHi,closed=true,xloc=xloc.bar_index,line_color=color.new(V5,55),fill_color=color.new(V5,82),force_overlay=true)
+                if showPaths>0
+                    for j = 0 to showPaths-1
+                        int ix = int(math.floor((j+0.5)*array.size(draws)/showPaths))
+                        int off = array.get(draws,ix)
+                        array<chart.point> pts = array.from(chart.point.from_index(bar_index,close))
+                        float terminal = f_logRatio(pxAsset,off,displayH)+array.get(shifts,displayH)
+                        float lowQ = array.get(terminalStats,2)
+                        float highQ = array.get(terminalStats,3)
+                        float hue = highQ>lowQ ? math.max(0.0,math.min(1.0,(terminal-lowQ)/(highQ-lowQ))) : 0.5
+                        for k = 1 to displayH
+                            float x = f_logRatio(pxAsset,off,k)+array.get(shifts,k)
+                            array.push(pts,chart.point.from_index(bar_index+k,close*math.exp(x)))
+                        polyline.new(pts,xloc=xloc.bar_index,line_color=color.new(f_color(hue),pathAlpha),force_overlay=true)
+                polyline.new(meanPts,xloc=xloc.bar_index,line_color=V9,line_width=3,force_overlay=true)
+                polyline.new(medianPts,xloc=xloc.bar_index,line_color=V6,line_width=2,line_style=line.style_dashed,force_overlay=true)
+                if showLevels
+                    float pMax = close*math.exp(array.get(terminalStats,12))
+                    float pMin = close*math.exp(array.get(terminalStats,11))
+                    float pHi = close*math.exp(array.get(terminalStats,3))
+                    float pLo = close*math.exp(array.get(terminalStats,2))
+                    float halfWidth = math.max(syminfo.mintick,(pMax-pMin)*0.0075)
+                    f_zone(bar_index,displayH,pMax,halfWidth,V9,"Max sample")
+                    f_zone(bar_index,displayH,pHi,halfWidth,V7,"R1 · Q95")
+                    f_zone(bar_index,displayH,pLo,halfWidth,V3,"S1 · Q05")
+                    f_zone(bar_index,displayH,pMin,halfWidth,V1,"Min sample")
+                if showCandle
+                    f_candlePanel(candle,draws,array.get(shifts,1))
+            if showHeat and dailyOK and bar_index>=H and not na(priceScale) and close>0
+                f_cell(heat,0,0,"Vol. share",V0,FG)
+                for k = 0 to B-1
+                    f_cell(heat,k+1,0,str.tostring(-4.0+8.0*(k+0.5)/B,"#.0"),V0,FG)
+                for row = 0 to 8
+                    int age = 8-row
+                    array<float> p = f_profile(age*SL,SL,close,priceScale)
+                    f_cell(heat,0,row+1,str.tostring(age*SL)+"–"+str.tostring(age*SL+SL-1)+"d",BG,FG)
+                    for k = 0 to B-1
+                        float v = array.get(p,k)
+                        f_cell(heat,k+1,row+1," ",na(v) ? BG : f_color(math.min(1.0,v*B/2.0)),FG)
+            else
+                table.clear(heat,0,0,B,9)
+
+            if not showDash
+                table.clear(dash,0,0,3,18)
