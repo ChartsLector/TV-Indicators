@@ -778,7 +778,7 @@ if barstate.isconfirmed
                 f_terrain()
             else
                 table.clear(vpInfo,0,0,1,2)
-            f_cell(dash,0,0,"TKRMC 1.5",V0,FG)
+            f_cell(dash,0,0,"Forecast Ranges",V0,FG)
             f_cell(dash,1,0,"21D",V0,FG)
             f_cell(dash,2,0,"42D",V0,FG)
             f_cell(dash,3,0,"63D",V0,FG)
