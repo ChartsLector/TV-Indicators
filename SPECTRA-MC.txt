@@ -85,15 +85,15 @@ bool vpFill = input.bool(true, "Opaque mountain faces", group="Temporal volume 3
 bool vpPOC = input.bool(true, "POC ridge", group="Temporal volume 3D")
 bool vpTrack = input.bool(true, "Current-price reference", group="Temporal volume 3D")
 float vpPeak = input.float(75.0, "Local peak warning (%)", minval=1, maxval=100, group="Temporal volume 3D")
-bool showHeat = input.bool(false, "Also show model's 9-slice heatmap", group="Temporal volume 3D")
+bool showHeat = input.bool(true, "Show model's 9-slice heatmap", group="Temporal volume 3D")
 // Each table has an independent pane and one of nine native TradingView anchors.
 // Select distinct anchors for visible tables in the same pane.
 string dashPane = input.string("Main chart", "Forecast dashboard — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="dash")
-string dashPosition = input.string(position.bottom_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="dash")
-string candlePane = input.string("Main chart", "Next-session candle — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="candle")
+string dashPosition = input.string(position.middle_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="dash")
+string candlePane = input.string("Indicator pane", "Next-session candle — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="candle")
 string candlePosition = input.string(position.top_right, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="candle")
 string vpInfoPane = input.string("Indicator pane", "3D terrain legend — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="vpInfo")
-string vpInfoPosition = input.string(position.top_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="vpInfo")
+string vpInfoPosition = input.string(position.bottom_right, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="vpInfo")
 string heatPane = input.string("Indicator pane", "Volume heatmap — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="heat")
 string heatPosition = input.string(position.bottom_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="heat")
 bool validate = input.bool(true, "Historical causal scoring", group="Validation")
@@ -696,9 +696,9 @@ f_terrain() =>
                 chart.point marker = array.get(tracker,vpSlices-1)
                 chart.point foot = f_vpPoint(anchor,xRef,1.0,0.0)
                 line.new(foot,marker,xloc=xloc.bar_index,color=trackColor,style=line.style_dashed)
-                label.new(marker,"◆ "+str.tostring(close,format.mintick),xloc=xloc.bar_index,style=label.style_label_left,color=color.new(BG,100),textcolor=trackColor,size=size.small)
-            label.new(f_vpPoint(anchor,0.0,1.0,0.0),str.tostring(floorPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.new(BG,100),textcolor=FG,size=size.small)
-            label.new(f_vpPoint(anchor,1.0,1.0,0.0),str.tostring(ceilPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.new(BG,100),textcolor=FG,size=size.small)
+                label.new(marker,"$"+str.tostring(close,format.mintick),xloc=xloc.bar_index,style=label.style_label_down,color=color.red,textcolor=color.white,size=size.small) // color=color.new(BG,100), textcolor=trackColor
+            label.new(f_vpPoint(anchor,0.0,1.0,0.0),str.tostring(floorPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.gray,textcolor=FG,size=size.small)
+            label.new(f_vpPoint(anchor,1.0,1.0,0.0),str.tostring(ceilPx,format.mintick),xloc=xloc.bar_index,style=label.style_label_up,color=color.gray,textcolor=FG,size=size.small)
             f_cell(vpInfo,1,2,nearPeak ? "At local peak" : "Outside peak",BG,trackColor)
     ok
 
