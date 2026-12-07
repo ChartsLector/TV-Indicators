@@ -8,7 +8,7 @@
 // - **Root–Residual Decomposition:** Separates SPY-driven market dynamics from asset-specific returns.
 // - **Gaussian Kernel Regression:** Assigns statistical weights to historically analogous market conditions.
 // - **Volume Distribution Geometry:** Extracts Shannon entropy, POC migration, and Wasserstein distance from temporal volume profiles.
-// - **Macro-Financial Conditioning:** Incorporates intermarket volatility, interest rates, and financial stress indicators.
+// - **Macro-Financial Conditioning:** Six optional features: VIX stress, MOVE–VIX divergence, DXY momentum, US10Y yield change, SKEW tail-risk pricing, and VVIX volatility-of-volatility.
 // - **Conditional Monte Carlo:** Preserves historical temporal dependencies instead of independently sampling price fluctuations.
 // - **Multihorizon Forecasting:** Generates consistent probabilistic forecasts over 21, 42, and 63 trading sessions.
 // - **Statistical Reliability:** Evaluates effective sample size and historical analogue availability.
@@ -46,8 +46,8 @@ string vixSymbol = input.symbol("CBOE:VIX", "VIX", group="Data")
 string moveSymbol = input.symbol("TVC:MOVE", "MOVE", group="Data")
 string dxySymbol = input.symbol("TVC:DXY", "DXY", group="Data")
 string y10Symbol = input.symbol("TVC:US10Y", "US10Y", group="Data")
-string SkewSymbol = input.symbol("SKEW", "SKEW", group="Data")
-string vvixSymbol = input.symbol("VVIX", "VVIX", group="Data")
+string skewSymbol = input.symbol("CBOE:SKEW", "SKEW", group="Data")
+string vvixSymbol = input.symbol("CBOE:VVIX", "VVIX", group="Data")
 string engine = input.string("Temporal kernel", "Scenario weighting", options=["Temporal kernel", "Current-state kernel", "Uniform"], group="Model", tooltip="Uniform disables both feature similarity and temporal decay.")
 bool useVolume = input.bool(true, "Use temporal volume geometry", group="Model")
 int lookbackN = input.int(1000, "Historical origin lookback", minval=250, maxval=1800, group="Model")
@@ -95,7 +95,7 @@ string candlePosition = input.string(position.top_right, "Position", options=[po
 string vpInfoPane = input.string("Indicator pane", "3D terrain legend — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="vpInfo")
 string vpInfoPosition = input.string(position.bottom_right, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="vpInfo")
 string heatPane = input.string("Indicator pane", "Volume heatmap — pane", options=["Main chart","Indicator pane"], group="Table placement", inline="heat")
-string heatPosition = input.string(position.bottom_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="heat")
+string heatPosition = input.string(position.middle_left, "Position", options=[position.top_left,position.top_center,position.top_right,position.middle_left,position.middle_center,position.middle_right,position.bottom_left,position.bottom_center,position.bottom_right], group="Table placement", inline="heat")
 bool validate = input.bool(true, "Historical causal scoring", group="Validation")
 int evalWindow = input.int(1260, "Historical scoring window (bars)", minval=300, maxval=3000, group="Validation")
 int evalStep = input.int(21, "Forecast origin spacing (bars)", minval=7, maxval=63, group="Validation")
@@ -153,13 +153,15 @@ float vix = f_macro(vixSymbol)
 float move = f_macro(moveSymbol)
 float dxy = f_macro(dxySymbol)
 float y10 = f_macro(y10Symbol)
-float y20 = f_macro(SkewSymbol)
-float y30 = f_macro(vvixSymbol)
+float skew = f_macro(skewSymbol)
+float vvix = f_macro(vvixSymbol)
 float mv = f_z(math.log(move))-f_z(math.log(vix))
 float stress = f_z(math.log(vix))
 float dollar = f_z(math.log(dxy/dxy[21]))
 float rates = f_z(y10-y10[21])
-float curve = f_z((y30+y20)*0.5-y10)
+// SKEW and VVIX are distinct standardized log-level features, not yields.
+float skewStress = f_z(skew>0 ? math.log(skew) : na)
+float vvixStress = f_z(vvix>0 ? math.log(vvix) : na)
 // A volume-at-price approximation: uniform density in log(high/low) within each bar.
 // All slices at an origin use the same fixed standardized grid [-4,4]; tails enter edge bins.
 f_profile(int start, int count, float origin, float priceScale) =>
@@ -228,7 +230,7 @@ float z8 = f_z(transport)
 float z9 = f_z(pocShift)
 float histDrift = ta.sma(assetR,63)
 bool coreOK = dailyOK and bar_index>126 and aligned and bad-bad[63]==0 and not na(z1+z2+z3+z4+z5)
-bool stateOK = coreOK and (not useVolume or not na(z6+z7+z8+z9)) and (not useMacro or not na(stress+mv+dollar+rates+curve))
+bool stateOK = coreOK and (not useVolume or not na(z6+z7+z8+z9)) and (not useMacro or not na(stress+mv+dollar+rates+skewStress+vvixStress))
 
 // Explicit confirmed-bar price buffers. Keep history indexed by chart sessions,
 // including missing observations (na), rather than compressing away gaps.
@@ -297,8 +299,8 @@ f_select() =>
                             d += f_sq(z6[lag],z6[ix])+f_sq(z7[lag],z7[ix])+f_sq(z8[lag],z8[ix])+f_sq(z9[lag],z9[ix])
                             dim += 4
                         if useMacro
-                            d += f_sq(stress[lag],stress[ix])+f_sq(mv[lag],mv[ix])+f_sq(dollar[lag],dollar[ix])+f_sq(rates[lag],rates[ix])+f_sq(curve[lag],curve[ix])
-                            dim += 5
+                            d += f_sq(stress[lag],stress[ix])+f_sq(mv[lag],mv[ix])+f_sq(dollar[lag],dollar[ix])+f_sq(rates[lag],rates[ix])+f_sq(skewStress[lag],skewStress[ix])+f_sq(vvixStress[lag],vvixStress[ix])
+                            dim += 6
                         dist += lw*d/dim
                         mass += lw
                 if ok and mass>0 and f_pathValid(off)
@@ -871,7 +873,7 @@ if barstate.isconfirmed
                             array.push(pts,chart.point.from_index(bar_index+k,close*math.exp(x)))
                         polyline.new(pts,xloc=xloc.bar_index,line_color=color.new(f_color(hue),pathAlpha),force_overlay=true)
                 polyline.new(meanPts,xloc=xloc.bar_index,line_color=V9,line_width=3,force_overlay=true)
-                polyline.new(medianPts,xloc=xloc.bar_index,line_color=V6,line_width=2,line_style=line.style_dashed,force_overlay=true)
+                polyline.new(medianPts,xloc=xloc.bar_index,line_color=V6,line_width=2,line_style=line.style_dotted,force_overlay=true)
                 if showLevels
                     float pMax = close*math.exp(array.get(terminalStats,12))
                     float pMin = close*math.exp(array.get(terminalStats,11))
